@@ -59,25 +59,38 @@ local service = setmetatable({}, {
 	end,
 })
 
-local StreamBuffer
-do
-	local filename = "StreamBuffer"
+local readfile = readfile
+local writefile = writefile
 
-	StreamBuffer = loadstring(
-		game:HttpGet("https://raw.githubusercontent.com/luau/SomeHub/main/" .. filename .. ".luau", true),
-		filename
-	)()
+local USSI_FOLDER = "ussi_cache/"
+
+pcall(makefolder, USSI_FOLDER)
+
+local function loadSomeHub(filename)
+	local cache = USSI_FOLDER .. filename .. ".luau"
+	local function fetch(base)
+		local ok, src = pcall(game.HttpGet, game, base .. filename .. ".luau", true)
+		return ok and src and src ~= "" and loadstring(src, filename), src
+	end
+	local fn, src = fetch("https://raw.githubusercontent.com/luau/SomeHub/main/")
+	if not fn then
+		fn, src = fetch("https://codeberg.org/phoriah/SomeHub/raw/branch/main/")
+	end
+	if fn then
+		pcall(writefile, cache, src)
+	else
+		local ok, cached = pcall(readfile, cache)
+		fn = ok and cached and cached ~= "" and loadstring(cached, filename)
+	end
+	return assert(fn, "Failed to load " .. filename)()
 end
+
+local StreamBuffer = loadSomeHub("StreamBuffer")
 
 local global_container
 do
-	local filename = "UniversalMethodFinder"
-
 	local finder
-	finder, global_container = loadstring(
-		game:HttpGet("https://raw.githubusercontent.com/luau/SomeHub/main/" .. filename .. ".luau", true),
-		filename
-	)()
+	finder, global_container = loadSomeHub("UniversalMethodFinder")
 
 	finder({
 		-- request = 'string.find(...,"request",nil,true) and not string.find(...,"internal",nil,true)',
@@ -113,8 +126,6 @@ local zstdcompress = zstdcompress
 local appendfile = appendfile
 local delfile = delfile
 local isfile = isfile
-local readfile = readfile
-local writefile = writefile
 
 local getscriptbytecode = global_container.getscriptbytecode -- * A lot of assumptions are made based on whether this function is defined or not. So in certain edge cases, like if the environment defines "decompile" or "getscripthash" function yet doesn't define this function there might be loss of functionality of the saveinstance. Although that would be very rare and weird
 local base64encode = global_container.base64encode
@@ -158,11 +169,6 @@ end
 
 local CLIENT_VERSION = tonumber(string.match(FULL_VERSION, "%d+%.(%d+)")) or 9e9
 local __BREAK = "__BREAK" .. service.HttpService:GenerateGUID(false)
-local USSI_FOLDER = "ussi_cache/"
-
-pcall(function()
-	makefolder(USSI_FOLDER)
-end)
 
 local REFLECTION_FILTER = {
 	Security = SecurityCapabilities.new(unpack(Enum.SecurityCapability:GetEnumItems())),
