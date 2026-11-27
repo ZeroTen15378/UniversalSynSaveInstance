@@ -33,6 +33,14 @@ end
 
 local GLOBAL_ENV = getgenv and getgenv() or _G or shared
 
+-- * Single shared-env entry point: caches expensive per-session state (place name, decompile cache, ...)
+-- * so a full script reload doesn't have to rebuild it.
+local USSI = GLOBAL_ENV.USSI
+if not USSI then
+	USSI = {}
+	GLOBAL_ENV.USSI = USSI
+end
+
 local service = setmetatable({}, {
 	__index = function(self, serviceName)
 		local o, s = pcall(Instance.new, serviceName)
@@ -51,25 +59,38 @@ local service = setmetatable({}, {
 	end,
 })
 
-local StreamBuffer
-do
-	local filename = "StreamBuffer"
+local readfile = readfile
+local writefile = writefile
 
-	StreamBuffer = loadstring(
-		game:HttpGet("https://raw.githubusercontent.com/luau/SomeHub/main/" .. filename .. ".luau", true),
-		filename
-	)()
+local USSI_FOLDER = "ussi_cache/"
+
+pcall(makefolder, USSI_FOLDER)
+
+local function loadSomeHub(filename)
+	local cache = USSI_FOLDER .. filename .. ".luau"
+	local function fetch(base)
+		local ok, src = pcall(game.HttpGet, game, base .. filename .. ".luau", true)
+		return ok and src and src ~= "" and loadstring(src, filename), src
+	end
+	local fn, src = fetch("https://raw.githubusercontent.com/luau/SomeHub/main/")
+	if not fn then
+		fn, src = fetch("https://codeberg.org/phoriah/SomeHub/raw/branch/main/")
+	end
+	if fn then
+		pcall(writefile, cache, src)
+	else
+		local ok, cached = pcall(readfile, cache)
+		fn = ok and cached and cached ~= "" and loadstring(cached, filename)
+	end
+	return assert(fn, "Failed to load " .. filename)()
 end
+
+local StreamBuffer = loadSomeHub("StreamBuffer")
 
 local global_container
 do
-	local filename = "UniversalMethodFinder"
-
 	local finder
-	finder, global_container = loadstring(
-		game:HttpGet("https://raw.githubusercontent.com/luau/SomeHub/main/" .. filename .. ".luau", true),
-		filename
-	)()
+	finder, global_container = loadSomeHub("UniversalMethodFinder")
 
 	finder({
 		-- request = 'string.find(...,"request",nil,true) and not string.find(...,"internal",nil,true)',
@@ -105,10 +126,8 @@ local zstdcompress = zstdcompress
 local appendfile = appendfile
 local delfile = delfile
 local isfile = isfile
-local readfile = readfile
-local writefile = writefile
 
-local getscriptbytecode = global_container.getscriptbytecode -- * A lot of assumptions are made based on whether this function is defined or not. So in certain edge cases, like if the executor defines "decompile" or "getscripthash" function yet doesn't define this function there might be loss of functionality of the saveinstance. Although that would be very rare and weird
+local getscriptbytecode = global_container.getscriptbytecode -- * A lot of assumptions are made based on whether this function is defined or not. So in certain edge cases, like if the environment defines "decompile" or "getscripthash" function yet doesn't define this function there might be loss of functionality of the saveinstance. Although that would be very rare and weird
 local base64encode = global_container.base64encode
 local base64decode = global_container.base64decode
 
@@ -130,7 +149,7 @@ local function index(self, index_name)
 	return self[index_name]
 end
 
-local cachedPlaceName = GLOBAL_ENV.USSI_placeName
+local cachedPlaceName = USSI.PlaceName
 
 local FULL_VERSION
 
@@ -150,11 +169,6 @@ end
 
 local CLIENT_VERSION = tonumber(string.match(FULL_VERSION, "%d+%.(%d+)")) or 9e9
 local __BREAK = "__BREAK" .. service.HttpService:GenerateGUID(false)
-local USSI_FOLDER = "ussi_cache/"
-
-pcall(function()
-	makefolder(USSI_FOLDER)
-end)
 
 local REFLECTION_FILTER = {
 	Security = SecurityCapabilities.new(unpack(Enum.SecurityCapability:GetEnumItems())),
@@ -238,7 +252,7 @@ local Attribute_Type_Ids =
 		SecurityCapabilities = 0x22,
 		Path2DControlPoint = 0x23,
 		TweenInfo = 0x24,
-		-- InstanceHandle = 0x25,
+		InstanceHandle = 0x25,
 	}
 
 local CFrame_Rotation_Ids = {
@@ -675,6 +689,11 @@ local function writeCFrameBody(sbuf, vals, n, optional)
 	end
 end
 
+local attributeRefOfHandle
+local attributeRefsInline = false
+
+local buildAttributeBlob
+
 local Attribute_Encoders
 Attribute_Encoders = {
 	_packMultiple = function(encoder, value1, value2, value3)
@@ -792,7 +811,8 @@ Attribute_Encoders = {
 				local value = raw[i]
 				local b, size
 
-				if value == nil then
+				-- Nested InstanceHandles require Roblox's unavailable ExpandedSerializer.
+				if value == nil or typeof(value) == "InstanceHandle" then
 					-- Hole marker: single byte, preserves array position.
 					b = buffer.create(1)
 					buffer.writeu8(b, 0, 0x01)
@@ -807,10 +827,18 @@ Attribute_Encoders = {
 					end
 					local dataBuf, dataSize = descriptor(value)
 
-					b = buffer.create(1 + dataSize)
-					buffer.writeu8(b, 0, typeId)
-					buffer.copy(b, 1, dataBuf)
-					size = 1 + dataSize
+					if not dataBuf then
+						-- Declined (an instance reference with no referent): keep the
+						-- slot so the remaining indices still line up.
+						b = buffer.create(1)
+						buffer.writeu8(b, 0, 0x01)
+						size = 1
+					else
+						b = buffer.create(1 + dataSize)
+						buffer.writeu8(b, 0, typeId)
+						buffer.copy(b, 1, dataBuf)
+						size = 1 + dataSize
+					end
 				end
 
 				count = count + 1
@@ -858,6 +886,11 @@ Attribute_Encoders = {
 			repeat
 				local keyStr = keys[i]
 				local value = raw[keyMap[keyStr]]
+				-- Nested InstanceHandles require Roblox's unavailable ExpandedSerializer.
+				if typeof(value) == "InstanceHandle" then
+					__DARKLUA_CONTINUE_23 = true
+					break
+				end
 
 				local valueTypeName = resolveTypeName(value)
 				local typeId = Attribute_Type_Ids[valueTypeName]
@@ -867,6 +900,11 @@ Attribute_Encoders = {
 					break
 				end
 				local dataBuf, dataSize = descriptor(value)
+
+				if not dataBuf then
+					__DARKLUA_CONTINUE_23 = true
+					break
+				end
 
 				local keyLen = #keyStr
 				local size = 4 + keyLen + 1 + dataSize
@@ -1111,6 +1149,22 @@ Attribute_Encoders = {
 
 		return b, 21
 	end,
+	["InstanceHandle"] = function(raw)
+		if not attributeRefsInline then
+			return nil -- XML keeps it out of the blob, in a sibling <Ref>
+		end
+
+		local ref = attributeRefOfHandle(raw)
+		if not ref then
+			return nil
+		end
+
+		local b = buffer.create(4)
+
+		buffer.writeu32(b, 0, ref)
+
+		return b, 4
+	end,
 }
 
 do -- Sequences
@@ -1126,6 +1180,14 @@ do -- Vectors
 
 	Attribute_Encoders._packI16 = Attribute_Encoders._makeVectorPacker(buffer.writei16, 2)
 end
+
+setmetatable(Attribute_Encoders, {
+	__index = function(_, typeName)
+		rawset(Attribute_Encoders, typeName, false)
+		warn("UNSUPPORTED ATTRIBUTE TYPE (OPEN A GITHUB ISSUE): ", typeName)
+		return false
+	end,
+})
 
 local Binary_Encoders = {
 	["string"] = function(sbuf, vals, n)
@@ -1577,11 +1639,10 @@ XML_Encoders = {
 			.. _normalizeRange(color3.B)
 			.. " 0 "
 	end,
-	Content = function(raw) -- TODO Not sure about Object & Opaque, run tests when possible
+	Content = function(raw) -- Object/Opaque have no Luau constructor; binary writes them as None, so match that here
 		-- * Currently the only way to tell which properties serialize (CanSave & CanLoad don't help here) is either API-2 dump or ReflectionService
-		local SourceType = raw.SourceType
-		return SourceType == Enum.ContentSourceType.None and "<null></null>"
-			or SourceType == Enum.ContentSourceType.Uri and "<uri>" .. XML_Encoders.string(raw.Uri) .. "</uri>"
+		return raw.SourceType == Enum.ContentSourceType.Uri and "<uri>" .. XML_Encoders.string(raw.Uri) .. "</uri>"
+			or "<null></null>"
 	end,
 	ContentId = function(raw) -- ! only add raw == nil if such edge-case exists (note it)
 		return raw == "" and "<null></null>" or "<url>" .. XML_Encoders.string(raw) .. "</url>", "Content"
@@ -1832,12 +1893,16 @@ do
 					break
 				end
 
+				local data, attr_size = encoder(val)
+				if not data then
+					__DARKLUA_CONTINUE_49 = true
+					break
+				end
+
 				count = count + 1
 				sorted[count] = attr
 
-				local attr_size
-
-				formatted[attr], attr_size = encoder(val)
+				formatted[attr] = data
 
 				buffer_size = buffer_size + (5 + #attr + attr_size)
 				__DARKLUA_CONTINUE_49 = true
@@ -1881,6 +1946,8 @@ do
 
 		return buffer.tostring(b)
 	end
+
+	buildAttributeBlob = AttributesSerialize
 
 	local function AttenuationSerialize(attenuations)
 		if not next(attenuations) then
@@ -2074,6 +2141,47 @@ do
 		else
 			return 0, 0
 		end
+	end
+
+	local function serializeFloatKeys(keys)
+		if #keys == 0 then
+			return "\2\0\0\0\0\0\0\0\1\0\0\0\0\0\0\0"
+		end
+
+		local valuesPayloadSize = #keys * 14
+		local b = buffer.create(8 + valuesPayloadSize + 8 + (#keys * 4))
+
+		buffer.writeu32(b, 0, 2)
+		buffer.writeu32(b, 4, #keys)
+
+		local offset = 8
+		for i, key in next, keys do
+			local lt, rt = key.LeftTangent, key.RightTangent
+			local mode = countBits(lt, rt)
+
+			if mode == 0 then
+				lt, rt = deriveTangentFloatCurve(keys, i)
+			elseif mode == 1 then
+				rt = lt
+			elseif mode == 2 then
+				lt = rt
+			end
+
+			buffer.writeu8(b, offset, key.Interpolation.Value) -- ! assumes this is tied to Enum order
+			offset = offset + 1
+			buffer.writeu8(b, offset, mode)
+			offset = offset + 1
+			buffer.writef32(b, offset, key.Value)
+			offset = offset + 4
+			buffer.writef32(b, offset, lt)
+			offset = offset + 4
+			buffer.writef32(b, offset, rt)
+			offset = offset + 4
+		end
+
+		offset = writeTimesSection(b, offset, keys)
+
+		return buffer.tostring(b)
 	end
 
 	local function encodeGuid(uid)
@@ -2282,47 +2390,13 @@ do
 		},
 		FloatCurve = {
 			ValuesAndTimes = function(instance)
-				-- HapticEffect.WaveformData also has identical format but there's no GetKeys method, only Set
-				local keys = instance:GetKeys()
-
-				if #keys == 0 then
-					return "\2\0\0\0\0\0\0\0\1\0\0\0\0\0\0\0"
-				end
-
-				local valuesPayloadSize = #keys * 14
-				local b = buffer.create(8 + valuesPayloadSize + 8 + (#keys * 4))
-
-				buffer.writeu32(b, 0, 2)
-				buffer.writeu32(b, 4, #keys)
-
-				local offset = 8
-				for i, key in next, keys do
-					local lt, rt = key.LeftTangent, key.RightTangent
-					local mode = countBits(lt, rt)
-
-					if mode == 0 then
-						lt, rt = deriveTangentFloatCurve(keys, i)
-					elseif mode == 1 then
-						rt = lt
-					elseif mode == 2 then
-						lt = rt
-					end
-
-					buffer.writeu8(b, offset, key.Interpolation.Value) -- ! assumes this is tied to Enum order
-					offset = offset + 1
-					buffer.writeu8(b, offset, mode)
-					offset = offset + 1
-					buffer.writef32(b, offset, key.Value)
-					offset = offset + 4
-					buffer.writef32(b, offset, lt)
-					offset = offset + 4
-					buffer.writef32(b, offset, rt)
-					offset = offset + 4
-				end
-
-				offset = writeTimesSection(b, offset, keys)
-
-				return buffer.tostring(b)
+				return serializeFloatKeys(instance:GetKeys())
+			end,
+		},
+		HapticEffect = {
+			-- Same format as FloatCurve.ValuesAndTimes
+			WaveformData = function(instance)
+				return serializeFloatKeys(instance:GetWaveformKeys())
 			end,
 		},
 		RotationCurve = {
@@ -2656,7 +2730,6 @@ do
 			Color3uint8 = "Color",
 			MaterialVariantSerialized = "MaterialVariant",
 			size = "Size",
-			siz = "Size",
 		},
 		DoubleConstrainedValue = { value = "Value" },
 		IntConstrainedValue = { value = "Value" },
@@ -2692,68 +2765,76 @@ do
 
 		Terrain = {
 			AcquisitionMethod = "LastUsedModificationMethod", -- ? Not sure, RobloxScriptSecurity
-			-- Material = function(instance) -- EnableMaterialSlotTable FFlag, uncomment once GetMaterialSlot is enabled
-			-- 	local slots = {}
-			-- 	for slotIndex = 2, 1e9 do -- limit is 64?
-			-- 		local ok, baseMaterial, materialVariant, color =
-			-- 			pcall(instance.GetMaterialSlot, instance, slotIndex)
+			Materials = function(instance)
+				local slots = {}
+				-- custom slots start at 2 (0/1 are Air and Water); the engine errors past its last slot
+				-- ("slotIndex is out of range"), so stop there instead of hardcoding the limit. The cap
+				-- is the u32 slotIndex field of the blob.
+				for slotIndex = 2, 0xFFFFFFFF do
+					local ok, baseMaterial, materialVariant, color =
+						pcall(instance.GetMaterialSlot, instance, slotIndex)
 
-			-- 		if ok then
-			-- 			if baseMaterial then
-			-- 				table.insert(
-			-- 					slots,
-			-- 					{
-			-- 						slotIndex = slotIndex,
-			-- 						baseMaterial = baseMaterial,
-			-- 						materialVariant = materialVariant,
-			-- 						color = color,
-			-- 					}
-			-- 				)
-			-- 			end
-			-- 		else
-			-- 			break
-			-- 		end
-			-- 	end
+					if not ok then
+						break
+					end
 
-			-- 	local size = 8 -- header
+					if baseMaterial then
+						table.insert(slots, {
+							slotIndex = slotIndex,
+							baseMaterial = baseMaterial.Value,
+							materialVariant = materialVariant,
+							color = color,
+						})
+					elseif instance:IsMaterialSlotInvalid(slotIndex) then
+						-- Reset slots are saved as a magenta Sand placeholder
+						table.insert(slots, {
+							slotIndex = slotIndex,
+							baseMaterial = Enum.Material.Sand.Value,
+							materialVariant = "__RBX_InvalidMaterialVariant__",
+							color = Color3.fromRGB(255, 0, 254),
+						})
+					end
+				end
 
-			-- 	for _, slot in slots do
-			-- 		size += 15 + #slot.materialVariant
-			-- 	end
+				local size = 8 -- header
 
-			-- 	local b = buffer.create(size)
-			-- 	local offset = 0
+				for _, slot in next, slots do
+					size = size + (15 + #slot.materialVariant)
+				end
 
-			-- 	-- header
-			-- 	buffer.writeu32(b, offset, 1) -- version
-			-- 	offset += 4
+				local b = buffer.create(size)
+				local offset = 0
 
-			-- 	buffer.writeu32(b, offset, #slots)
-			-- 	offset += 4
+				-- header
+				buffer.writeu32(b, offset, 1) -- version
+				offset = offset + 4
 
-			-- 	for _, slot in slots do
-			-- 		buffer.writeu32(b, offset, slot.slotIndex)
-			-- 		offset += 4
+				buffer.writeu32(b, offset, #slots)
+				offset = offset + 4
 
-			-- 		buffer.writeu8(b, offset, (slot.color.R * 255))
-			-- 		offset += 1
-			-- 		buffer.writeu8(b, offset, (slot.color.G * 255))
-			-- 		offset += 1
-			-- 		buffer.writeu8(b, offset, (slot.color.B * 255))
-			-- 		offset += 1
+				for _, slot in next, slots do
+					buffer.writeu32(b, offset, slot.slotIndex)
+					offset = offset + 4
 
-			-- 		buffer.writeu32(b, offset, slot.baseMaterial.Value)
-			-- 		offset += 4
+					buffer.writeu8(b, offset, (slot.color.R * 255))
+					offset = offset + 1
+					buffer.writeu8(b, offset, (slot.color.G * 255))
+					offset = offset + 1
+					buffer.writeu8(b, offset, (slot.color.B * 255))
+					offset = offset + 1
 
-			-- 		buffer.writeu32(b, offset, #slot.materialVariant)
-			-- 		offset += 4
+					buffer.writeu32(b, offset, slot.baseMaterial)
+					offset = offset + 4
 
-			-- 		buffer.writestring(b, offset, slot.materialVariant)
-			-- 		offset += #slot.materialVariant
-			-- 	end
+					buffer.writeu32(b, offset, #slot.materialVariant)
+					offset = offset + 4
 
-			-- 	return buffer.tostring(b)
-			-- end,
+					buffer.writestring(b, offset, slot.materialVariant)
+					offset = offset + #slot.materialVariant
+				end
+
+				return buffer.tostring(b)
+			end,
 			MaterialColors = function(instance)
 				-- TODO Use code below once GetFirstCustomMaterialSlotIndex & GetMaterialSlot are enabled
 				--[[
@@ -2872,7 +2953,7 @@ do
 			end,
 			InitialSize = "MeshSize",
 		},
-		Part = { shape = "Shape", shap = "Shape" },
+		Part = { shape = "Shape" },
 		TrussPart = { style = "Style" },
 		FormFactorPart = {
 			formFactorRaw = "FormFactor",
@@ -3587,128 +3668,206 @@ do
 end
 
 --[=[
-    @class SynSaveInstance
-    Represents the options for saving instances with custom settings using the synsaveinstance function.
+    @class UniversalSynSaveInstance
+    This module saves the current place, one [Instance] (a Roblox object), or a
+    group of [Instance]s to a `.rbxl`/`.rbxm` (binary) or `.rbxlx`/`.rbxmx` (XML)
+    file.
+
+    All options are optional. See
+    [UniversalSynSaveInstance.SaveInstanceOptions] for all options. Option names are not
+    case-sensitive. Old names from [UniversalSynSaveInstance.OptionsAliases] and
+    [UniversalSynSaveInstance.OptionsAliasesInverse] also work.
+    The most common options are at the top of
+    [UniversalSynSaveInstance.SaveInstanceOptions]. Related options are grouped
+    together, and advanced or rarely used options are at the bottom.
 ]=]
 
---- @interface CustomOptions table
---- * Structure of the main CustomOptions table.
---- * Note: Options are case-insensitive, meaning you can type `NilInstances` option as `nilInStaNces` and it still will be valid.
---- @within SynSaveInstance
---- @field __DEBUG_MODE boolean -- This will print debug logs to console about unusual scenarios. Recommended to enable if you wish to help us improve our products and find bugs / issues with it! ___Default:___ false
---- @field ReadMe boolean --___Default:___ true
---- @field Binary boolean -- Saves as a binary file (.rbxl/.rbxm) instead of XML (.rbxlx/.rbxmx). Much smaller and faster to load. Pass `XML = true` for the opposite. ___Default:___ true
---- @field CompressionMode string -- How chunks are compressed in binary mode: "zstd", "lz4", or false for none. ___Default:___ "zstd"
---- @field CompressionLevel number -- Compression strength, higher is smaller but slower. Range is -7 to 22 inclusive. ___Default:___ 9
---- @field CopyToClipboard boolean -- Puts the finished output on the clipboard instead of writing a file, so you can paste it straight into Studio. Best for small saves -- a full place is usually far too big for the clipboard to handle. ___Default:___ false
---- .RiskyServicesDisabled {UGC, Encoding, Reflection = boolean} -- Per-service kill switches for services games might detect. `UGC` skips UGCValidationService (GHP fallback reads, `MeshPart.VertexCount`). `Encoding` skips EncodingService (base64 encode/decode, zstd compression falls back to other funcs). `Reflection` skips ReflectionService (one of several API dump fallbacks, `Content` property lookups -- falls back to the other API dump sources). Examples: `{UGC = true}` disables only UGCValidationService; `{Encoding = true, Reflection = true}` disables both, leaving UGC untouched. ___Default:___ {UGC = true, Encoding = false, Reflection = false}
---- @field SafeMode boolean -- Kicks you before Saving, which keeps you safe. **HIGHLY RECOMMENDED TO KEEP ENABLED**. ___Default:___ false
---- @field KillAllScripts boolean -- Kills all scripts to further protect you. SafeMode also enables this by default. If you can't move after saving then this is the reason. **HIGHLY RECOMMENDED TO KEEP ENABLED**. ___Default:___ false
---- @field BoostFPS boolean -- Massively boosts FPS by disabling 3D rendering. Other options also enable it, like: SafeMode. ___Default:___ false
---- @field ShutdownWhenDone boolean -- Shuts the game down after saveinstance is finished. ___Default:___ false
---- @field AntiIdle boolean -- Prevents the 20-minute-Idle Kick. ___Default:___ true
---- .Anonymous {boolean|table{UserId = string?, Name = string?}} -- * **RISKY:** Removes your Name and UserId from the file -- useful for games that store them in GUIs or other Instances. Can also be a table with UserId and/or Name keys to pick the replacements. May mess up unrelated text or numbers that happen to match. Inside attributes and tags the replacement is padded to the same length, so a name shorter than yours comes out as for example `Roblox____`. ___Default:___ false
---- @field ShowStatus boolean -- ___Default:___ true
---- @field Callback function -- If set, the serialized data will be sent to the callback function instead of to file. ___Default:___ false
---- @field mode string -- Valid modes: full, optimized, scripts. Change this to invalid mode like "invalid" if you only want ExtraInstances. "optimized" mode is **NOT** supported with *@Object* option. ___Default:___ `"optimized"`
---- @field Decompile boolean -- Script decompiling. ___Default:___ true
---- @field scriptcache boolean -- Use decompiled script cache to avoid decompiling duplicate scripts. ___Default:___ true
---- @field DecompileTimeout number -- If the decompilation run time exceeds this value it gets cancelled. Set to -1 to disable timeout. ___Default:___ 10
---- @field BytecodeTimeout number -- If the SaveBytecode run time exceeds this value it gets cancelled. Set to -1 to disable timeout. ___Default:___ 3
---- @field DecompileJobless boolean -- Includes already decompiled code in the output. No new scripts are decompiled. ___Default:___ false
---- @field SaveBytecode boolean -- Includes bytecode in the output. Useful if you wish to be able to decompile it yourself later. Respects **@DecompileIgnore**. ___Default:___ false
---- .DecompileIgnore {Instance | Instance.ClassName | [Instance.ClassName] = {Instance.Name}} -- Ignores matched instances and their descendants by default. To ignore only the instance itself, set the value to `false`. Examples: `"Chat"` matches any instance with ClassName "Chat"; `Players = {"MyPlayerName"}` matches class "Players" AND name "MyPlayerName" only; `workspace` matches a specific instance by reference; `[workspace] = false` matches a specific instance by reference, ignoring only itself and not its descendants. ___Default:___ {TextChatService}
---- .IgnoreList {Instance | Instance.ClassName | [Instance.ClassName] = {Instance.Name | false}} -- Structure mirrors **@DecompileIgnore**, except `false` means keep the instance but ignore its descendants. Supports both instance references and ClassName strings. Examples: `"CoreGui"` skips entirely; `CorePackages = false` keeps the instance but skips its descendants; `Players = {"SomePlayer"}` skips a specific named instance with specific ClassName. ___Default:___ {CoreGui, CorePackages, Packages = false}
---- .ExtraInstances {Instance} -- If used with any invalid mode (like "invalidmode") it will only save these instances. ___Default:___ {}
---- @field IgnoreProperties table -- Ignores properties by Name. ___Default:___ {}
---- @field SaveCacheInterval number -- The less the value the more often it saves, but that would mean less performance due to constantly saving. XML Only. ___Default:___ 0x1600 * 10
---- @field FilePath string -- The name (can include a path) of the file to save to. If it has no extension, `.rbxmx/rbxm` (models) or `.rbxlx/rbxl` (places) is appended; an existing extension is left as-is. Ignores `OPTIONS.AvoidFileOverwrite`. ___Default:___ false
---- @field AvoidFileOverwrite boolean -- Prevents writing to place file that already exists. ___Default:___ true
---- @field Object Instance -- * If provided, saves as .rbxmx (Model file) instead. If Object is game, it will be saved as a .rbxl file. **MUST BE AN INSTANCE REFERENCE, FOR EXAMPLE - *game.Workspace***. `"optimized"` mode is **NOT** supported with this option. If IsModel is set to false then Object specified here will be saved as a place file. ___Default:___ false
---- @field IsModel boolean -- If Object is specified then sets to true automatically, unless you set it to false. ___Default:___ false
---- @field NilInstances boolean -- Save instances that aren't Parented (Parented to nil). ___Default:___ false
---- .NilInstancesFixes {[Instance.ClassName] = function} -- * This can cause some Classes to be fixed even though they might not need the fix (better be safe than sorry though). For example, Bones inherit from Attachment if we dont define them in the NilInstancesFixes then this will catch them anyways. **TO AVOID THIS BEHAVIOR USE THIS EXAMPLE:** {ClassName_That_Doesnt_Need_Fix = false}. ___Default:___ {Animator = function, AdPortal = function, BaseWrap = function, Attachment = function}
---- @field IgnoreDefaultProperties boolean -- Ignores default properties during saving. XML Only (XML=true) because Binary (default) doesn't really need it.  ___Default:___ true
---- @field IgnoreNotArchivable boolean -- Ignores the Archivable property and saves Non-Archivable instances. ___Default:___ true
---- @field IgnorePropertiesOfNotScriptsOnScriptsMode boolean -- Ignores property of every instance that is not a script in "scripts" mode. ___Default:___ false
---- @field IgnoreSpecialProperties boolean -- Prevents calls to `gethiddenproperty` and uses fallback methods instead. This also helps with crashes. If your file is corrupted after saving, you can try turning this on. ___Default:___ false
---- @field IsolateStarterPlayer boolean -- Saves StarterPlayer as separate folder, children of the original instance will be ignored. ___Default:___ false
---- @field IsolatePlayers boolean -- Saves All Players as separate folder, children of the original instance will be ignored. ___Default:___ false
---- @field IsolateLocalPlayer boolean -- Saves LocalPlayer as separate folder, original instance will be ignored. ___Default:___ false
---- @field IsolateLocalPlayerCharacter boolean -- Saves LocalPlayer.Character as separate folder, original instance will be ignored. ___Default:___ false
---- @field SavePlayerCharacters boolean -- Save player characters while saving. ___Default:___ false
---- @field SaveNotCreatable boolean -- * Includes non-serializable instances as Folder objects (Name is misleading as this is mostly a fix for certain NilInstances and isn't always related to NotCreatable). Other options also enable it, like: IsolatePlayers, IsolateLocalPlayer, etc. ___Default:___ false
---- .NotCreatableFixes table<Instance.ClassName> -- * {"Player"} is the same as {Player = "Folder"}; Format like {SpawnLocation = "Part"} is only to be used when SpawnLocation inherits from "Part" AND "Part" is Creatable. ___Default:___ { "", "Player", "PlayerScripts", "PlayerGui", "TouchTransmitter" }
---- @field AlternativeWritefile boolean -- * Splits file content string into segments and writes them using appendfile. This might help with crashes when it starts writing to file. Though there is a risk of appendfile working incorrectly on some execs. ___Default:___ true
---- @field IgnoreDefaultPlayerScripts boolean -- * **RISKY**: Ignores Default PlayerScripts like PlayerModule & RbxCharacterSounds. Prevents crashes on some execs. ___Default:___ true
---- @field SharedBinaryStrings boolean -- Stores BinaryString values in a shared pool so identical ones are only written once, instead of repeating them for every instance. Good when many instances hold the same data (like copies of the same mesh) -- can make files noticeably smaller. Slightly bigger when everything is unique. Roblox doesn't officially support this, so there's a small chance it confuses Studio. ___Default:___ false
---- @field TreatUnionsAsParts boolean -- * **RISKY:** Converts all UnionOperations to Parts. Useful if your Executor isn't able to save (read) Unions, because otherwise they will be invisible. ___Default:___ false (except Solara)
+--- @interface SaveInstanceOptions
+--- Options for [UniversalSynSaveInstance.synsaveinstance]. All fields are optional.
+--- The default is shown at the end of each field. Option names are not
+--- case-sensitive: `NilInstances`, `nilinstances`, and `nilInStaNces` are the
+--- same option. Unknown names are ignored.
+--- @within UniversalSynSaveInstance
+--- @field mode string -- What to save. `optimized` saves the most important services (Workspace, Players, Lighting, ReplicatedStorage, StarterGui, and others). `full` saves everything under `game`. `scripts` saves only the top-level parts that contain a [LuaSourceContainer] (a script object). It saves the whole part, not just the script. Any other value saves only `ExtraInstances` (and `Object`, if set). If `Object` is set, `optimized` becomes `full`. ___Default:___ `optimized`
+--- @field Binary boolean -- Save a binary file (`.rbxl`/`.rbxm`) instead of an XML file (`.rbxlx`/`.rbxmx`). Binary files are smaller and load faster. If the executor cannot write binary data correctly, the script uses XML. Set the old option `XML = true` to force XML. ___Default:___ true
+--- @field CompressionMode string | boolean -- How to compress (make smaller) the binary file: `"zstd"`, `"lz4"`, or `false` for no compression. `true` means `"zstd"`. The old option `DisableCompression = true` means `false`. ___Default:___ `"zstd"`
+--- @field CompressionLevel number -- Compression level for zstd, from -7 to 22. A higher level makes a smaller file but takes longer. This is ignored for lz4 and when compression is off. ___Default:___ 9
+--- @field FilePath string | false -- File name to save to. You can include a folder. If the name has no extension, the script adds one based on `Binary` and `IsModel`. If you set this, the script overwrites an existing file and ignores `AvoidFileOverwrite`. ___Default:___ false
+--- @field SafeMode boolean -- Disconnect the LocalPlayer from the game when saving starts. This turns on `KillAllScripts` and `BoostFPS` unless you set them yourself. **HIGHLY RECOMMENDED.** ___Default:___ false
+--- @field KillAllScripts boolean -- Close or disable other running scripts before saving. `SafeMode` turns this on. Some games stop responding to input after this. That is normal. **HIGHLY RECOMMENDED.** ___Default:___ false
+--- @field BoostFPS boolean -- Turn off 3D rendering while saving, then turn it back on. `SafeMode` turns this on. ___Default:___ false
+--- @field Object Instance | false -- Save this [Instance] instead of the whole place. The script saves a model if you do not set `IsModel = false`. If you pass `game`, it saves the place and uses `full` mode. You must pass an [Instance], not a name. ___Default:___ false
+--- @field IsModel boolean -- Save a model (`.rbxm`/`.rbxmx`) instead of a place (`.rbxl`/`.rbxlx`). `Object` turns this on unless you set it yourself. Passing a list of Instances as an argument also turns it on. ___Default:___ false
+--- @field ShowStatus boolean -- Show a status label on the screen. It shows the size while saving, then the final size and time. ___Default:___ true
+--- @field ReadMe boolean -- Add a README script to the save. It contains save details (place ID, date, time, platform, executor, recovered scripts, warnings) and tips. ___Default:___ true
+--- @field Decompile boolean -- Turn the compiled script back into source code (decompile). This replaces the `Source` of each [LuaSourceContainer] with decompiled code. If this is off, `Source` says decompiling is disabled. ___Default:___ true
+--- @field SaveBytecode boolean -- If the executor supports `getscriptbytecode`, add the compiled script data (bytecode) to `Source` as a comment. You can decompile it later. This respects `DecompileIgnore`. ___Default:___ false
+--- @field DecompileTimeout number -- How many seconds one decompile call can take. If it takes longer, the script stops waiting and writes a timeout message in `Source`. Set to -1 to disable the timeout. ___Default:___ 10
+--- @field BytecodeTimeout number -- How many seconds a `getscriptbytecode` call can take. If it takes longer, the script stops waiting and skips the bytecode for that script. Set to -1 to disable the timeout. ___Default:___ 3
+--- @field DecompileIgnore {Instance | string} | {[Instance | string]: boolean | {[string]: boolean}} -- Skip decompiling matched [Instance]s and their children. `Source` becomes a short ignored message. You can pass an [Instance], a class name, or `ClassName = {Name1, Name2}`. Set an [Instance] to `false` to skip only that instance, not its children. ___Default:___ {TextChatService}
+--- @field SourceCache {[Instance]: string} | false -- Source text to use for these scripts as-is instead of decompiling them. ___Default:___ false
+--- @field DecompileJobless boolean -- Only use scripts that are already in the decompile cache. Missing scripts get a short not-found message. This turns on `scriptcache`. ___Default:___ false
+--- @field scriptcache boolean -- If the executor supports `getscriptbytecode`, cache decompiled code. This avoids decompiling the same script twice. The cache stays after the script reloads. ___Default:___ true
+--- @field RecoverScriptsFromAssets boolean -- Recover the original `Source` of scripts that were published as assets. Changes made after publishing are not included. ___Default:___ true
+--- @field IsolatePlayers boolean -- Put every [Player] under a top-level `"Players"` Folder instead of inside the [Players] service. This turns on `SaveNotCreatable`. If both are on, this option is used instead of `IsolateLocalPlayer`. ___Default:___ false
+--- @field IsolateLocalPlayer boolean -- Save the LocalPlayer as a Folder named `"LocalPlayer"` instead of a [Player] object. This is ignored if `IsolatePlayers` is on. ___Default:___ false
+--- @field IsolateLocalPlayerCharacter boolean -- Save LocalPlayer.Character as a [Model] named `"LocalPlayer Character"`. This saves the character even when characters are normally skipped. ___Default:___ false
+--- @field IsolateStarterPlayer boolean -- Put [StarterPlayer]'s children under a top-level `"StarterPlayer"` Folder. The original service stays, but it is empty. ___Default:___ false
+--- @field SavePlayerCharacters boolean -- Save player characters instead of skipping them. This also saves objects with `Archivable = false`, so `IgnoreNotArchivable` is forced on. ___Default:___ false
+--- @field NilInstances boolean -- Include objects that have no parent (they are not under `game`). This needs the executor function `getnilinstances`. When that function exists, it also turns on `SaveNotCreatable`. ___Default:___ false
+--- @field ExtraInstances {Instance} -- A list of [Instance]s to add to the normal save. If `mode` is not a valid value, only these Instances (and `Object`, if set) are saved. Passing a list of Instances as an argument fills this list. ___Default:___ {}
+--- @field IgnoreList {Instance | string} | {[Instance | string]: boolean | {[string]: boolean}} -- Objects to skip. Use an [Instance] or a class name as a key to skip that object and its children. `ClassName = false` keeps the object but skips its children. `ClassName = {Name1, Name2}` skips objects with those names. You can also pass a list of Instances or class names. ___Default:___ {CoreGui, CorePackages, Packages = false}
+--- @field MaxDepth number -- Objects nested deeper than this are moved up under their ancestor at depth `MaxDepth`, so nothing is dropped, only the nesting is lost. This stops very deep hierarchies from overflowing the stack when Roblox Studio opens the file (binary saves opened at 1740 levels deep; XML saves crashed at 1750). Use `math.huge` to disable. ___Default:___ 1000
+--- @field IgnoreSpecialProperties boolean -- Do not use the executor function `gethiddenproperty`. Other property reads still work. This can help if your executor crashes or the file is corrupted. ___Default:___ false
+--- @field AlternativeWritefile boolean -- Write the file in smaller pieces with `appendfile` instead of one `writefile` call. For binary saves, if `appendfile` fails, it uses `writefile`; if both fail, it switches to XML. ___Default:___ true
+--- @field Anonymous boolean | {Name: string?, UserId: number?} -- **RISKY:** Replace LocalPlayer.Name and UserId in the output. `true` replaces them with `"Roblox"` and `1`. You can also pass a table with `Name` and/or `UserId`. Name matching ignores case. This can also change other text or numbers that match. ___Default:___ false
+--- @field RiskyServicesDisabled {UGC: boolean?, Encoding: boolean?, Reflection: boolean?} -- Turn off services that some games may detect. `UGC` skips [UGCValidationService] (used for some hidden properties). `Encoding` skips [EncodingService]. `Reflection` skips [ReflectionService] (used for class data). Set a flag to `true` to skip that service. If you do not set `RiskyServicesDisabled` yourself, the UGC fallback turns on automatically when `gethiddenproperty` is missing. ___Default:___ {UGC = true, Encoding = false, Reflection = false}
+--- @field AvoidFileOverwrite boolean -- If `FilePath` is not set, add (1), (2), ... to the file name instead of overwriting an existing file. ___Default:___ true
+--- @field AntiIdle boolean -- Stop Roblox from kicking you for being idle (not moving) for 20 minutes. ___Default:___ true
+--- @field CopyToClipboard boolean -- Copy the result to the clipboard (the copy/paste buffer) instead of writing a file. Your executor must support `setrbxclipboard`. Use this only for small saves. ___Default:___ false
+--- @field Callback ((data: string, chunks: {string}) -> ()) | false -- Call this function with the result instead of writing a file. It receives the full text and a list of chunks. If `CopyToClipboard` is also on, the clipboard is used instead. ___Default:___ false
+--- @field IgnoreProperties {string} -- A list of property names to skip on every object. For example: `{"Tags", "AttributesSerialize"}`. ___Default:___ {}
+--- @field IgnoreNotArchivable boolean -- Save objects even when their `Archivable` property is `false`. If this is off, the script skips those objects. ___Default:___ true
+--- @field SaveNotCreatable boolean -- Save classes that Roblox says are not creatable. The script replaces them with a class it can create, using `NotCreatableFixes` (usually `Folder`). This turns on automatically with `IsolatePlayers`, `IsolateLocalPlayer`, and `NilInstances` (when `getnilinstances` exists). ___Default:___ false
+--- @field NotCreatableFixes {string} | {[string]: string | false} -- Replace a class with a class that can be created. The default replacement is `"Folder"`. A list of class names also becomes `Folder`. Built-in changes: [Player], [PlayerGui], [PlayerScripts], [TouchTransmitter], and others become `Folder`; [CloudLocalizationTable] becomes [LocalizationTable]; `Platform` becomes [Part]; `Status` becomes [Model]. Set a class to `false` to skip its replacement. ___Default:___ built-in replacements
+--- @field NilInstancesFixes {[string]: ((instance: Instance, overrides: table) -> Instance?) | false} -- Where to put objects that have no parent. For example, it puts [Animator] under an [AnimationController]. Built-in fixes exist for [Animator], [AdPortal], [Attachment], [BaseWrap], and [PackageLink]. Child classes use the parent fix ([Bone]s use the Attachment fix). Set a class to `false` to turn off its fix. ___Default:___ built-in Animator/AdPortal/Attachment/BaseWrap/PackageLink fixes
+--- @field IgnoreDefaultProperties boolean -- Skip properties that already have the default value for their class. This only affects XML output. Binary output does not use this option. ___Default:___ true
+--- @field IgnorePropertiesOfNotScriptsOnScriptsMode boolean -- Only in `scripts` mode: save properties for [LuaSourceContainer]s and skip properties for all other objects. This does nothing in other modes. ___Default:___ false
+--- @field IgnoreDefaultPlayerScripts boolean -- Skip Roblox's default player scripts (`PlayerModule`, `BubbleChat`, `ChatScript`, `PlayerScriptsLoader`, `RbxCharacterSounds`). This can stop some executors from crashing during decompile. ___Default:___ false
+--- @field SaveCacheInterval number -- How much XML data the script holds in memory while saving. Lower values update the status more often but are slower. This does not write to disk. When `KillAllScripts` is on, this also sets the script timeout between 20 and 30 seconds. ___Default:___ 0x1600 * 10
+--- @field SharedBinaryStrings boolean -- Store the same binary data (meshes, images, ...) only once in the file. This makes saves with repeated data smaller. Files with all unique data can get slightly bigger. This is not an official Roblox format, but Studio can still open the file. ___Default:___ false
+--- @field TreatUnionsAsParts boolean -- Change all [PartOperation]s (unions and intersections) into [Part]s. **RISKY:** you lose the merged shape, but executors that cannot read unions will still show visible parts. ___Default:___ false
+--- @field ShutdownWhenDone boolean -- Close the game after a successful save. ___Default:___ false
+--- @field __DEBUG_MODE boolean | ((...any) -> ()) -- Print debug warnings for unusual cases. If you pass a function, the script uses it instead of `warn`. ___Default:___ false
 
 --- @interface OptionsAliases
---- @within SynSaveInstance
---- Alias → Canonical option mapping for the [SynSaveInstance.CustomOptions] table.
---- Format: { Alias = CanonicalOption }
---- These are resolved before user options are processed and cannot be modified at runtime.
---- @field Clipboard string -- CopyToClipboard
---- @field DecompileScripts string -- Decompile
---- @field FileName string -- FilePath
---- @field IgnoreArchivable string -- IgnoreNotArchivable
---- @field IgnoreDefaultProps string -- IgnoreDefaultProperties
---- @field InstancesBlacklist string -- IgnoreList
---- @field IsolatePlayerGui string -- IsolateLocalPlayer
---- @field SaveCharacters string -- SavePlayerCharacters
---- @field SaveLocalPlayer string -- IsolateLocalPlayer
---- @field SaveNilInstances string -- NilInstances
---- @field SaveNonCreatable string -- SaveNotCreatable
---- @field SavePlayerGui string -- IsolateLocalPlayer
---- @field SavePlayers string -- IsolatePlayers
---- @field ShowProgress string -- ShowStatus
---- @field StatusText string -- ShowStatus
---- @field timeout string -- DecompileTimeout
+--- @within UniversalSynSaveInstance
+--- Map of old option names to new option names for the [UniversalSynSaveInstance.SaveInstanceOptions] table.
+--- Format: `{ OldName = NewName }`
+--- The script reads these before your options, so you cannot change them after the script starts.
+--- @field AnonymousMode string -- `Anonymous`
+--- @field Blacklist string -- `IgnoreList`
+--- @field ClassIgnoreList string -- `IgnoreList`
+--- @field Clipboard string -- `CopyToClipboard`
+--- @field Compress string -- `CompressionMode`
+--- @field Compression string -- `CompressionMode`
+--- @field Debug string -- `__DEBUG_MODE`
+--- @field DecompileScripts string -- `Decompile`
+--- @field Decompiler string -- `Decompile`
+--- @field DecompilerTimeout string -- `DecompileTimeout`
+--- @field EmbedBytecode string -- `SaveBytecode`
+--- @field FileName string -- `FilePath`
+--- @field IgnoreArchivable string -- `IgnoreNotArchivable`
+--- @field IgnoreClasses string -- `IgnoreList`
+--- @field IgnoreDefaultProps string -- `IgnoreDefaultProperties`
+--- @field IgnoreInstances string -- `IgnoreList`
+--- @field IgnoreProperty string -- `IgnoreProperties`
+--- @field IgnoreRobloxPlayerScripts string -- `IgnoreDefaultPlayerScripts`
+--- @field InstanceIgnoreList string -- `IgnoreList`
+--- @field InstancesBlacklist string -- `IgnoreList`
+--- @field IsolatePlayerGui string -- `IsolateLocalPlayer`
+--- @field LocalPlayer string -- `IsolateLocalPlayer`
+--- @field Model string -- `Object`
+--- @field NoXML string -- `Binary`
+--- @field Path string -- `FilePath`
+--- @field Players string -- `IsolatePlayers`
+--- @field Progress string -- `ShowStatus`
+--- @field Root string -- `Object`
+--- @field SaveAsBinary string -- `Binary`
+--- @field SaveCharacters string -- `SavePlayerCharacters`
+--- @field SaveLocalPlayer string -- `IsolateLocalPlayer`
+--- @field SaveModel string -- `Object`
+--- @field SaveNil string -- `NilInstances`
+--- @field SaveNilInstances string -- `NilInstances`
+--- @field SaveNonCreatable string -- `SaveNotCreatable`
+--- @field SavePlayerGui string -- `IsolateLocalPlayer`
+--- @field SavePlayers string -- `IsolatePlayers`
+--- @field SavePlayersData string -- `IsolatePlayers`
+--- @field SaveScripts string -- `Decompile`
+--- @field SaveStarterPlayer string -- `IsolateStarterPlayer`
+--- @field ScriptDecompile string -- `Decompile`
+--- @field ShowProgress string -- `ShowStatus`
+--- @field Status string -- `ShowStatus`
+--- @field StatusText string -- `ShowStatus`
+--- @field UseDecompiler string -- `Decompile`
+--- @field Verbose string -- `__DEBUG_MODE`
+--- @field timeout string -- `DecompileTimeout`
 
 --- @interface OptionsAliasesInverse
---- @within SynSaveInstance
---- Alias → Canonical option mapping with boolean inversion.
---- Format: { Alias = CanonicalOption }
---- These aliases invert the provided boolean value before applying it.
---- Example: noscripts = true → Decompile = false
---- These are resolved before user options are processed and cannot be modified at runtime.
---- @field DisableCompression string -- CompressionMode
---- @field noscripts string -- Decompile
---- @field RemovePlayerCharacters string -- SavePlayerCharacters
---- @field RemovePlayers string -- IsolatePlayers
---- @field XML string -- Binary
+--- @within UniversalSynSaveInstance
+--- Map of old option names that change a true/false value to the opposite.
+--- Format: `{ OldName = NewName }`
+--- The script flips the value before it uses it. `noscripts = true` sets `Decompile = false`.
+--- `DisableCompression = true` sets `CompressionMode = false`. `Overwrite = true` sets `AvoidFileOverwrite = false`.
+--- The script reads these before your options, so you cannot change them after the script starts.
+--- @field DisableCompression string -- `CompressionMode`
+--- @field NoDecompile string -- `Decompile`
+--- @field noscripts string -- `Decompile`
+--- @field NullifyScripts string -- `Decompile`
+--- @field Overwrite string -- `AvoidFileOverwrite`
+--- @field RemovePlayerCharacters string -- `SavePlayerCharacters`
+--- @field RemovePlayers string -- `IsolatePlayers`
+--- @field SkipScripts string -- `Decompile`
+--- @field XML string -- `Binary`
 
 --[=[
-	@function saveinstance
-	Saves instances with specified options. Example:
+	@function synsaveinstance
+	Save the current place, one [Instance], or a group of [Instance]s. Example:
 	```lua
 	local Params = {
 		RepoURL = "https://raw.githubusercontent.com/luau/UniversalSynSaveInstance/main/",
-		SSI = "saveinstance",
+		BackupURL = "https://codeberg.org/phoriah/UniversalSynSaveInstance/raw/branch/main/",
+		USSI = "saveinstance",
+		Extension = ".luau",
+		USSI_FOLDER = "ussi_cache/",
 	}
+	local Cache = Params.USSI_FOLDER .. Params.USSI .. Params.Extension
+	local function fetch(url)
+		local ok, src = pcall(game.HttpGet, game, url .. Params.USSI .. Params.Extension, true)
+		return ok and src and src ~= "" and loadstring(src, Params.USSI), src
+	end
+	local fn, src = fetch(Params.RepoURL)
+	if not fn and Params.BackupURL then
+		fn, src = fetch(Params.BackupURL)
+	end
+	if fn then
+		task.spawn(function()
+			pcall(makefolder, Params.USSI_FOLDER)
+			pcall(writefile, Cache, src)
+		end)
+	else
+		local ok, cached = pcall(readfile, Cache)
+		fn = ok and cached and cached ~= "" and loadstring(cached, Params.USSI)
+	end
+	local synsaveinstance = assert(fn, "Failed to load " .. Params.USSI)()
 
-	local synsaveinstance = loadstring(game:HttpGet(Params.RepoURL .. Params.SSI .. ".luau", true), Params.SSI)()
+	local SaveInstanceOptions = { SafeMode = true, DecompileTimeout = 15, SaveBytecode = true }
 
-	local CustomOptions = { SafeMode = true, DecompileTimeout = 15, SaveBytecode = true }
-
-	synsaveinstance(CustomOptions)
+	synsaveinstance(SaveInstanceOptions)
 	```
-	@within SynSaveInstance
+
+	You can pass any number of arguments, in any order:
+	```lua
+	synsaveinstance({ mode = "scripts" }, "myScripts.rbxlx")
+	synsaveinstance(workspace.Model) -- Object; saved as a model
+	synsaveinstance({ workspace.Model, workspace.OtherModel }) -- ExtraInstances
+	```
+	@within UniversalSynSaveInstance
 	@yields
-	@param Parameter_1 variant<table, table<Instance>> -- Can either be [SynSaveInstance.CustomOptions table] or a filled with instances ({Instance}), (then it will be treated as ExtraInstances with an invalid mode and IsModel will be true).
-	@param Parameter_2 table -- [OPTIONAL] If present, then Parameter_2 will be assumed to be [SynSaveInstance.CustomOptions table]. And then if the Parameter_1 is an Instance, then it will be assumed to be [SynSaveInstance.CustomOptions table].Object. If Parameter_1 is a table filled with instances ({Instance}), then it will be assumed to be [SynSaveInstance.CustomOptions table].ExtraInstances and IsModel will be true). This exists for sake compatibility with `saveinstance(game, {})`
+	@param ... table | SaveInstanceOptions | Instance | string -- [UniversalSynSaveInstance.SaveInstanceOptions] tables are combined in order. An executor's native `SaveInstanceOptions` object is read the same way as a table, but not every property may be supported, because the property set varies per executor. An [Instance] becomes `Object`. A string becomes `FilePath`; an empty string counts as not set. A list of Instances becomes `ExtraInstances` and sets `IsModel = true`. If you pass Instances directly and do not set `mode`, `mode` becomes invalid, so only those Instances are saved.
+	@return string? -- The output file path when saving to a file, or `nil` when `Callback` or `CopyToClipboard` is used.
 ]=]
 
 -- * Accepts any number of arguments, of any type, in any order:
 -- *   table    -> options (an array of Instances is treated as ExtraInstances)
+-- *   SaveInstanceOptions -> options (supported properties are probed; executor sets vary)
 -- *   string   -> FilePath option
 -- *   Instance -> Object option
 local function synsaveinstance(...)
-	if GLOBAL_ENV.USSI then
-		return
+	if USSI.Running then
+		return error("saveinstance is already initializing another save", 2)
 	end
-	GLOBAL_ENV.USSI = true
+	USSI.Running = true
 	-- do -- ? Causes issues on SirHurt (Kick lacking Capability "Consequences"), let threads operate on their default/preferred identity set by the developers
 	-- 	local setthreadidentity = global_container.setthreadidentity
 	-- 	if setthreadidentity then
@@ -3728,10 +3887,12 @@ local function synsaveinstance(...)
 		Decompile = true,
 		DecompileTimeout = 10,
 		DecompileJobless = false,
+		RecoverScriptsFromAssets = true,
 		-- decomptype = "",
 		scriptcache = true,
 		SaveBytecode = false,
 		BytecodeTimeout = 3,
+		SourceCache = false,
 
 		__DEBUG_MODE = false,
 
@@ -3743,11 +3904,12 @@ local function synsaveinstance(...)
 			"TextChatService",
 			ModuleScript = nil,
 		},
-		IgnoreDefaultPlayerScripts = true,
+		IgnoreDefaultPlayerScripts = false,
 
 		IgnoreProperties = {},
 
 		IgnoreList = { "CoreGui", "CorePackages", Packages = false },
+		MaxDepth = 1000,
 
 		ExtraInstances = {},
 		NilInstances = false,
@@ -3817,32 +3979,67 @@ local function synsaveinstance(...)
 		AlternativeWritefile = true,
 
 		OptionsAliases = { -- You can't really modify these as a user (because they're read before user's Options are loaded)
+			AnonymousMode = "Anonymous",
+			Blacklist = "IgnoreList",
+			ClassIgnoreList = "IgnoreList",
 			Clipboard = "CopyToClipboard",
+			Compress = "CompressionMode",
+			Compression = "CompressionMode",
+			Debug = "__DEBUG_MODE",
 			DecompileScripts = "Decompile",
+			Decompiler = "Decompile",
+			DecompilerTimeout = "DecompileTimeout",
+			EmbedBytecode = "SaveBytecode",
 			FileName = "FilePath",
 			IgnoreArchivable = "IgnoreNotArchivable",
+			IgnoreClasses = "IgnoreList",
 			IgnoreDefaultProps = "IgnoreDefaultProperties",
+			IgnoreInstances = "IgnoreList",
+			IgnoreProperty = "IgnoreProperties",
+			IgnoreRobloxPlayerScripts = "IgnoreDefaultPlayerScripts",
+			InstanceIgnoreList = "IgnoreList",
 			InstancesBlacklist = "IgnoreList",
 			IsolatePlayerGui = "IsolateLocalPlayer",
+			LocalPlayer = "IsolateLocalPlayer",
+			Model = "Object",
+			NoXML = "Binary",
+			Path = "FilePath",
+			Players = "IsolatePlayers",
+			Progress = "ShowStatus",
+			Root = "Object",
+			SaveAsBinary = "Binary",
 			SaveCharacters = "SavePlayerCharacters",
 			SaveLocalPlayer = "IsolateLocalPlayer",
+			SaveModel = "Object",
+			SaveNil = "NilInstances",
 			SaveNilInstances = "NilInstances",
 			SaveNonCreatable = "SaveNotCreatable",
 			SavePlayerGui = "IsolateLocalPlayer",
 			SavePlayers = "IsolatePlayers",
+			SavePlayersData = "IsolatePlayers",
+			SaveScripts = "Decompile",
+			SaveStarterPlayer = "IsolateStarterPlayer",
+			ScriptDecompile = "Decompile",
 			ShowProgress = "ShowStatus",
+			Status = "ShowStatus",
 			StatusText = "ShowStatus",
+			UseDecompiler = "Decompile",
+			Verbose = "__DEBUG_MODE",
 			timeout = "DecompileTimeout",
 		},
 		OptionsAliasesInverse = {
 			DisableCompression = "CompressionMode",
+			NoDecompile = "Decompile",
 			noscripts = "Decompile",
+			NullifyScripts = "Decompile",
+			Overwrite = "AvoidFileOverwrite",
 			RemovePlayerCharacters = "SavePlayerCharacters",
 			RemovePlayers = "IsolatePlayers",
+			SkipScripts = "Decompile",
 			XML = "Binary",
 		},
 	}
-	local OPTIONS_lowercase, OptionsAliasesInverse_lowercase, CustomOptions_valid = {}, {}, {}
+	local OPTIONS_lowercase, OptionsAliasesInverse_lowercase, SaveInstanceOptions_valid = {}, {}, {}
 
 	do
 		local function buildMap(dest, source, warnLabel)
@@ -3921,6 +4118,48 @@ local function synsaveinstance(...)
 
 		local args = table.pack(...)
 		local directInstances = false
+		local function setOption(key, value)
+			local k = string.lower(key)
+			local option = OPTIONS_lowercase[k]
+			local invert = false
+
+			if not option then
+				option = OptionsAliasesInverse_lowercase[k]
+				invert = option ~= nil
+			end
+
+			if option then
+				local finalValue
+				if invert then
+					finalValue = not value
+				else
+					finalValue = value
+				end
+
+				OPTIONS[option] = finalValue
+				SaveInstanceOptions_valid[option] = true
+				return true
+			end
+			return false
+		end
+
+		local function loadOptionsTable(options)
+			for key, value in next, options do
+				local __DARKLUA_CONTINUE_102 = false
+				repeat
+					if type(key) ~= "string" then
+						warn("Option names must be strings", key)
+						__DARKLUA_CONTINUE_102 = true
+						break
+					end
+					setOption(key, value)
+					__DARKLUA_CONTINUE_102 = true
+				until true
+				if not __DARKLUA_CONTINUE_102 then
+					break
+				end
+			end
+		end
 
 		for i = 1, args.n do
 			local arg = args[i]
@@ -3932,42 +4171,29 @@ local function synsaveinstance(...)
 					OPTIONS.IsModel = true
 					directInstances = true
 				else
-					for key, value in next, arg do
-						local __DARKLUA_CONTINUE_100 = false
-						repeat
-							if type(key) ~= "string" then
-								warn("Option names must be strings", key)
-								__DARKLUA_CONTINUE_100 = true
-								break
-							end
-							local k = string.lower(key)
-
-							local option = OPTIONS_lowercase[k]
-							local invert = false
-
-							if not option then
-								option = OptionsAliasesInverse_lowercase[k]
-								invert = option ~= nil
-							end
-
-							if option then
-								local finalValue
-								if invert then
-									finalValue = not value
-								else
-									finalValue = value
-								end
-
-								OPTIONS[option] = finalValue
-								CustomOptions_valid[option] = true
-							end
-							__DARKLUA_CONTINUE_100 = true
-						until true
-						if not __DARKLUA_CONTINUE_100 then
-							break
-						end
+					loadOptionsTable(arg)
+				end
+			elseif Type == "SaveInstanceOptions" then -- * Not enumerable and its property set varies per executor, so probe every known name
+				local loaded = {}
+				local function probe(key)
+					local ok, value = pcall(index, arg, key)
+					if ok then
+						loaded[key] = value
 					end
 				end
+
+				for key in next, OPTIONS do
+					if key ~= "OptionsAliases" and key ~= "OptionsAliasesInverse" then
+						probe(key)
+					end
+				end
+				for key in next, OPTIONS.OptionsAliases do
+					probe(key)
+				end
+				for key in next, OPTIONS.OptionsAliasesInverse do
+					probe(key)
+				end
+				loadOptionsTable(loaded)
 			elseif Type == "Instance" then
 				OPTIONS.Object = arg
 				directInstances = true
@@ -3976,7 +4202,11 @@ local function synsaveinstance(...)
 			end
 		end
 
-		if directInstances and CustomOptions_valid.mode == nil then
+		if OPTIONS.FilePath == "" then
+			OPTIONS.FilePath = false
+		end
+
+		if directInstances and SaveInstanceOptions_valid.mode == nil then
 			OPTIONS.mode = "invalidmode"
 		end
 	end
@@ -4013,10 +4243,8 @@ local function synsaveinstance(...)
 			Icon = "rbxassetid://9072920609",
 		})
 
-		warn(text)
-
-		GLOBAL_ENV.USSI = nil
-		return
+		USSI.Running = nil
+		return error(text, 2)
 	end
 
 	local InstancesOverrides = {}
@@ -4138,12 +4366,13 @@ local function synsaveinstance(...)
 	local Object = OPTIONS.Object
 	local IsModel = OPTIONS.IsModel
 
-	if Object and CustomOptions_valid.IsModel == nil then
+	if Object and SaveInstanceOptions_valid.IsModel == nil then
 		IsModel = true
 	end
 
 	local IgnoreDefaultProperties = OPTIONS.IgnoreDefaultProperties
 	local IgnoreNotArchivable = not OPTIONS.IgnoreNotArchivable
+	local MaxDepth = tonumber(OPTIONS.MaxDepth) or math.huge
 	local IgnorePropertiesOfNotScriptsOnScriptsMode = OPTIONS.IgnorePropertiesOfNotScriptsOnScriptsMode
 
 	local SaveNotCreatable = OPTIONS.SaveNotCreatable
@@ -4151,10 +4380,11 @@ local function synsaveinstance(...)
 
 	local SharedBinaryStrings = OPTIONS.SharedBinaryStrings
 
-	local ToSaveList, ldecompile, placename, elapse_t, SaveNotCreatableWillBeEnabled, RecoveredScripts
+	local ToSaveList, ldecompile, placename, elapse_t, SaveNotCreatableWillBeEnabled, RecoveredScripts, FlattenedInfo
 
 	if OPTIONS.ReadMe then
 		RecoveredScripts = {}
+		FlattenedInfo = {}
 	end
 
 	if Object == game then
@@ -4282,7 +4512,7 @@ local function synsaveinstance(...)
 					"NilInstances",
 				}
 			do
-				if CustomOptions_valid[key] == nil then
+				if SaveInstanceOptions_valid[key] == nil then
 					OPTIONS[key] = false
 				end
 			end
@@ -4299,7 +4529,7 @@ local function synsaveinstance(...)
 					pcall(service.MarketplaceService.GetProductInfoAsync, service.MarketplaceService, game.PlaceId)
 				if ok then
 					cachedPlaceName = info.Name
-					GLOBAL_ENV.USSI_placeName = cachedPlaceName
+					USSI.PlaceName = cachedPlaceName
 				end
 			end
 
@@ -4326,12 +4556,19 @@ local function synsaveinstance(...)
 			placename = placename .. filetype
 		end
 
-		if GLOBAL_ENV[placename] then -- ? AvoidFileOverwrite kinda messes with this, but shouldn't be an issue
-			return
+		local savedFiles = USSI.SavedFiles
+		if not savedFiles then
+			savedFiles = {}
+			USSI.SavedFiles = savedFiles
 		end
 
-		GLOBAL_ENV[placename] = true
-		GLOBAL_ENV.USSI = nil
+		USSI.Running = nil
+
+		if savedFiles[placename] then -- ? AvoidFileOverwrite kinda messes with this, but shouldn't be an issue
+			return error("saveinstance is already saving to " .. placename, 2)
+		end
+
+		savedFiles[placename] = true
 
 		if mode ~= "scripts" then
 			IgnorePropertiesOfNotScriptsOnScriptsMode = nil
@@ -4394,21 +4631,21 @@ local function synsaveinstance(...)
 		elseif mode == "scripts" then
 			-- TODO: Only save paths that lead to scripts (nothing else)
 			-- Currently saves paths along with children of each tree
-			local unique = {}
-			for _, instance in next, TempRoot:GetDescendants() do
-				if isLuaSourceContainer(instance) then
-					local Parent = instance.Parent
-					while Parent and Parent ~= TempRoot do
-						instance = instance.Parent
-						Parent = instance.Parent
+			for _, top in next, TempRoot:GetChildren() do
+				local stack, size = { top }, 1
+				while 0 < size do
+					local instance = stack[size]
+					stack[size] = nil
+					size = size - 1
+					if isLuaSourceContainer(instance) then
+						table.insert(tmp, top)
+						break
 					end
-					if Parent then
-						unique[instance] = true
+					for _, child in next, instance:GetChildren() do
+						size = size + 1
+						stack[size] = child
 					end
 				end
-			end
-			for instance in next, unique do
-				table.insert(tmp, instance)
 			end
 		end
 
@@ -4588,16 +4825,17 @@ local function synsaveinstance(...)
 	local decompileIgnoreMap = {}
 
 	local DecompileJobless = OPTIONS.DecompileJobless
+	local SourceCache = OPTIONS.SourceCache
 
 	if DecompileJobless then
 		OPTIONS.scriptcache = true
 	end
 	local ScriptCache = OPTIONS.scriptcache and getscriptbytecode
-	local ldeccache = ScriptCache and GLOBAL_ENV.USSI_scriptcache
+	local ldeccache = ScriptCache and USSI.ScriptCache
 
 	if ScriptCache and not ldeccache then
 		ldeccache = {}
-		GLOBAL_ENV.USSI_scriptcache = ldeccache
+		USSI.ScriptCache = ldeccache
 	end
 
 	local getbytecode
@@ -4684,92 +4922,155 @@ local function synsaveinstance(...)
 		end
 	end
 
-	local function filterLinkedSource(str)
-		local o, r = pcall(service.HttpService.JSONDecode, service.HttpService, str)
-		if o and r.errors then
-			return
+	local RecoverScriptsFromAssets = OPTIONS.RecoverScriptsFromAssets
+	local sourceAssetCache = {}
+	local sourceAssetIds = {}
+	local function nodeKey(instance)
+		return instance.ClassName .. "\0" .. instance.Name
+	end
+
+	local function assetNodeTree(live)
+		local node = { children = {} }
+		if isLuaSourceContainer(live) then
+			node.source = live.Source
 		end
-		return true
+		for _, child in next, live:GetChildren() do
+			local key = nodeKey(child)
+			if node.children[key] ~= nil then
+				node.children[key] = false -- Duplicate names can't be matched reliably to live instances.
+			else
+				node.children[key] = assetNodeTree(child)
+			end
+		end
+		return node
+	end
+
+	local function sourceAssetIdFor(instance)
+		local assetId = sourceAssetIds[instance]
+		if assetId == nil then
+			local result = instance.SourceAssetId
+			assetId = result > 0 and result or false
+			sourceAssetIds[instance] = assetId
+		end
+		return assetId or nil
+	end
+
+	local function loadTree(assetId)
+		local ok, loaded =
+			pcall(service.InsertService.LoadLocalAsset, service.InsertService, "rbxassetid://" .. assetId)
+		if not (ok and loaded) then
+			return false
+		end
+		local key = nodeKey(loaded)
+		local root = assetNodeTree(loaded)
+		loaded:Destroy()
+		return { children = { [key] = root } }
+	end
+
+	local function sourceFromAsset(assetId, chain)
+		local node = sourceAssetCache[assetId]
+		if node == nil then
+			node = loadTree(assetId)
+			sourceAssetCache[assetId] = node
+		end
+		-- chain[#chain] is the asset owner; walk down to chain[1]
+		for i = #chain, 1, -1 do
+			if not node then
+				return
+			end
+			node = node.children[nodeKey(chain[i])]
+		end
+		local source = node and node.source
+		if source then
+			return source, assetId
+		end
 	end
 	local function sourceFor(instance, ldIgnoring)
 		if ldIgnoring then
 			return "-- Ignored"
 		end
+		local userSource = SourceCache and SourceCache[instance] -- * SourceCache option: user-supplied source wins over decompiling
+		if userSource then
+			return userSource
+		end
 		local value
-		local should_decompile = true
-		local LinkedSource
-		local o, LinkedSource_Url = pcall(index, instance, "LinkedSource") -- ! AuroraScript has Source but not LinkedSource
-		if not o then
-			LinkedSource_Url = ""
+		local linkedKey
+		local recoveredAssetId
+		local recoveredSource
+		local linkedOk, linkedSourceRaw = pcall(index, instance, "LinkedSource") -- ! AuroraScript has Source but not LinkedSource
+		if not linkedOk then
+			linkedSourceRaw = ""
 		end
-		local hasLinkedSource = LinkedSource_Url ~= ""
-		local LinkedSource_type
+		local hasLinkedSource = linkedSourceRaw ~= ""
 		if hasLinkedSource then
-			local Path = instance:GetFullName()
-			if RecoveredScripts then
-				table.insert(RecoveredScripts, Path)
+			linkedKey = string.match(linkedSourceRaw, "%w+$") -- TODO: No sure if this pattern matches all possible cases. Example is: 'rbxassetid://0&hash=cd73dd2fe5e5013137231c227da3167e'
+			if not linkedKey then -- * We print this anyway because very important
+				warn("FAILED TO EXTRACT LINKEDSOURCE (OPEN A GITHUB ISSUE): ", instance:GetFullName(), linkedSourceRaw)
+			end
+		end
+		local chain = { instance }
+		local walk = RecoverScriptsFromAssets and instance
+		while walk do
+			local sourceAssetId = sourceAssetIdFor(walk)
+			if sourceAssetId then
+				recoveredSource, recoveredAssetId = sourceFromAsset(sourceAssetId, chain)
+				if recoveredSource then
+					break
+				end
 			end
 
-			LinkedSource = string.match(LinkedSource_Url, "%w+$") -- TODO: No sure if this pattern matches all possible cases. Example is: 'rbxassetid://0&hash=cd73dd2fe5e5013137231c227da3167e'
-			if LinkedSource then
-				if ScriptCache then
-					local cached = ldeccache[LinkedSource]
+			local parent = walk.Parent
+			if not parent then
+				break
+			end
+			chain[#chain + 1] = parent
+			walk = parent
+		end
+		if recoveredAssetId and RecoveredScripts then
+			table.insert(RecoveredScripts, instance:GetFullName())
+		end
 
-					if cached then
-						value = cached
-						should_decompile = nil
-					end
+		local isLocalScript = instance:IsA("LocalScript")
+		if
+			isLocalScript and instance.RunContext == Enum.RunContext.Server
+			or not isLocalScript and instance:IsA("Script") and instance.RunContext ~= Enum.RunContext.Client
+		then
+			if recoveredSource then
+				value = recoveredSource
+				recoveredSource = nil -- Emitted as the executable source instead of a comment block
+			else
+				value = "-- [FilteringEnabled] Server Scripts are IMPOSSIBLE to save" -- TODO: Could be not just server scripts in the future
+			end
+		else
+			value = ldecompile(instance)
+			if SaveBytecode then
+				local output = SaveBytecode(instance)
+				if output then
+					value = output .. value
 				end
-				if should_decompile then
-					if DecompileJobless then
-						value = "-- Not found in LinkedSource ScriptCache"
-						should_decompile = nil
-					end
-
-					LinkedSource_type = string.find(LinkedSource, "%a") and "hash" or "id"
-
-					local asset = LinkedSource_type .. "=" .. LinkedSource
-
-					local ok, source = pcall(function()
-						-- Credits @halffalse
-						return game:HttpGet("https://assetdelivery.roproxy.com/v1/asset/?" .. asset)
-					end)
-
-					if ok and filterLinkedSource(source) then
-						if ScriptCache then
-							ldeccache[LinkedSource] = source
-						end
-
-						value = source
-
-						should_decompile = nil
-					end
-				end
-			else --if __DEBUG_MODE then -- * We print this anyway because very important
-				warn("FAILED TO EXTRACT LINKEDSOURCE (OPEN A GITHUB ISSUE): ", instance:GetFullName(), LinkedSource_Url)
 			end
 		end
 
-		if should_decompile then
-			local isLocalScript = instance:IsA("LocalScript")
-			if
-				isLocalScript and instance.RunContext == Enum.RunContext.Server
-				or not isLocalScript and instance:IsA("Script") and instance.RunContext ~= Enum.RunContext.Client
-			then
-				value = "-- [FilteringEnabled] Server Scripts are IMPOSSIBLE to save" -- TODO: Could be not just server scripts in the future
-			else
-				value = ldecompile(instance)
-				if SaveBytecode then
-					local output = SaveBytecode(instance)
-					if output then
-						value = output .. value
-					end
+		local assetSourceBlock = ""
+		if recoveredSource then
+			local level = 0
+			for eqs in string.gmatch(recoveredSource, "%](=*)%]") do
+				if #eqs >= level then
+					level = #eqs + 1
 				end
 			end
+			local eq = string.rep("=", level)
+			assetSourceBlock = "--[" .. eq .. "[\n" .. recoveredSource .. "\n]" .. eq .. "]\n\n"
 		end
 
 		value = "-- Saved by UniversalSynSaveInstance (Join to Copy Games) https://discord.gg/wx4ThpAsmw\n\n"
-			.. (hasLinkedSource and "-- Original Source: https://assetdelivery.roblox.com/v1/asset/?" .. (LinkedSource_type or "id") .. "=" .. (LinkedSource or LinkedSource_Url) .. "\n\n" or "")
+			.. (hasLinkedSource and "-- Original Source: https://assetdelivery.roblox.com/v1/asset/?" .. (linkedKey and string.find(
+				linkedKey,
+				"%a"
+			) and "hash" or "id") .. "=" .. (linkedKey or linkedSourceRaw) .. "\n\n" or "")
+			.. (recoveredAssetId and "-- Original SourceAssetId: https://assetdelivery.roblox.com/v1/asset/?id=" .. recoveredAssetId .. "\n\n" or "")
+			.. (recoveredAssetId and "-- ! Source from the asset above; the game may have edited it since.\n\n" or "")
+			.. assetSourceBlock
 			.. value
 
 		return value
@@ -4988,6 +5289,25 @@ local function synsaveinstance(...)
 				end
 			end
 
+			-- Engine blob drops InstanceHandles, so rebuild it with our referents (binary only).
+			-- Handle-only sets still read back as a 4-byte header, so only "" means no attributes.
+			if
+				property.Name == "AttributesSerialize"
+				and attributeRefsInline
+				and raw ~= __BREAK
+				and type(raw) == "string"
+				and #raw > 0
+			then
+				local attrs = instance:GetAttributes()
+
+				for _, value in next, attrs do
+					if typeof(value) == "InstanceHandle" then
+						raw = buildAttributeBlob(attrs)
+						break
+					end
+				end
+			end
+
 			if raw ~= __BREAK then
 				return anonymize(raw, ValueType)
 			end
@@ -5064,7 +5384,15 @@ local function synsaveinstance(...)
 		local entries, classList = ctx.entries, ctx.classList
 		local ordered, refs = ctx.ordered, ctx.refs
 
-		local function recur(instance, parent, ldIgnore)
+		attributeRefsInline = OPTIONS.Binary
+
+		attributeRefOfHandle = function(handle)
+			return refs[handle:Get()]
+		end
+
+		local deferred = {}
+
+		local function recur(instance, parent, ldIgnore, depth, anchor)
 			if entries[instance] then
 				return -- already collected via another root
 			end
@@ -5180,9 +5508,14 @@ local function synsaveinstance(...)
 
 				kids = table.create(#children)
 				for _, child in next, children do
-					recur(child, instance, ldIgnore == true and true or nil)
-					if entries[child] then
-						kids[#kids + 1] = child
+					local childIgnore = ldIgnore == true and true or nil
+					if depth >= MaxDepth then
+						deferred[#deferred + 1] = { child, anchor or instance, childIgnore }
+					else
+						recur(child, instance, childIgnore, depth + 1)
+						if entries[child] then
+							kids[#kids + 1] = child
+						end
 					end
 				end
 			end
@@ -5190,9 +5523,27 @@ local function synsaveinstance(...)
 			ordered[#ordered + 1] = instance
 		end
 
+		local function drainDeferred()
+			local i = 1
+			while i <= #deferred do
+				local child, target, ignore = table.unpack(deferred[i])
+				recur(child, target, ignore, MaxDepth + 1, target)
+				if entries[child] then
+					local kids = entries[target].children
+					kids[#kids + 1] = child
+					if FlattenedInfo and child.Parent ~= target then
+						FlattenedInfo[target] = true
+					end
+				end
+				i = i + 1
+			end
+			table.clear(deferred)
+		end
+
 		local roots_kept = table.create(#roots)
 		for _, root in next, roots do
-			recur(root)
+			recur(root, nil, nil, 1)
+			drainDeferred()
 			if entries[root] then
 				roots_kept[#roots_kept + 1] = root
 			end
@@ -5359,7 +5710,8 @@ local function synsaveinstance(...)
 			end)
 
 			if isService then
-				buffer.fill(instBuf.buf, instBuf:allocRegion(n), 1, n)
+				local o = instBuf:allocRegion(n)
+				buffer.fill(instBuf.buf, o, 1, n)
 			end
 
 			emit(buildChunk("INST", instBuf, compress))
@@ -5391,11 +5743,11 @@ local function synsaveinstance(...)
 				end
 			elseif not skipProps then
 				for _, prop in next, GetInheritedProps(entry.propClass) do
-					local __DARKLUA_CONTINUE_125 = false
+					local __DARKLUA_CONTINUE_137 = false
 					repeat
 						local propName = prop.Name
 						if IgnoreProperties[propName] then
-							__DARKLUA_CONTINUE_125 = true
+							__DARKLUA_CONTINUE_137 = true
 							break
 						end
 
@@ -5428,7 +5780,7 @@ local function synsaveinstance(...)
 							if __DEBUG_MODE then
 								__DEBUG_MODE("PROP dropped", class, propName, "n=" .. #objs, "failed at " .. failedAt)
 							end
-							__DARKLUA_CONTINUE_125 = true
+							__DARKLUA_CONTINUE_137 = true
 							break
 						end
 
@@ -5453,9 +5805,9 @@ local function synsaveinstance(...)
 						else
 							warn("UNSUPPORTED BINARY TYPE (OPEN A GITHUB ISSUE): ", propName, binaryType)
 						end
-						__DARKLUA_CONTINUE_125 = true
+						__DARKLUA_CONTINUE_137 = true
 					until true
-					if not __DARKLUA_CONTINUE_125 then
+					if not __DARKLUA_CONTINUE_137 then
 						break
 					end
 				end
@@ -5530,12 +5882,12 @@ local function synsaveinstance(...)
 		-- temporary strings. Each chunk gets one exact allocation and copy pass.
 		local out = table.create(#chunks)
 		for i, c in next, chunks do
-			local __DARKLUA_CONTINUE_130 = false
+			local __DARKLUA_CONTINUE_142 = false
 			repeat
 				local payloadLen = c.str and #c.str or c.tailLen or 0
 				if payloadLen == 0 then
 					out[i] = buffer.readstring(c.buf, 0, c.len)
-					__DARKLUA_CONTINUE_130 = true
+					__DARKLUA_CONTINUE_142 = true
 					break
 				end
 
@@ -5547,9 +5899,9 @@ local function synsaveinstance(...)
 					buffer.copy(chunkBuf, c.len, c.tailBuf, 0, payloadLen)
 				end
 				out[i] = buffer.tostring(chunkBuf)
-				__DARKLUA_CONTINUE_130 = true
+				__DARKLUA_CONTINUE_142 = true
 			until true
-			if not __DARKLUA_CONTINUE_130 then
+			if not __DARKLUA_CONTINUE_142 then
 				break
 			end
 		end
@@ -5560,8 +5912,7 @@ local function synsaveinstance(...)
 	local function emitXML(ctx)
 		local chunks = table.create(1)
 		local savebuffer, savebuffer_size = {}, 1
-		local header =
-			'<!-- Saved by UniversalSynSaveInstance (Join to Copy Games) https://discord.gg/wx4ThpAsmw --><roblox version="4">'
+		local header = '<roblox version="4">'
 		local refs = ctx.refs
 
 		local function ReturnProperty(tag, propertyName, value)
@@ -5599,11 +5950,11 @@ local function synsaveinstance(...)
 			local entries = ctx.entries
 
 			for _, instance in next, hierarchy do
-				local __DARKLUA_CONTINUE_131 = false
+				local __DARKLUA_CONTINUE_143 = false
 				repeat
 					local entry = entries[instance]
 					if not entry then
-						__DARKLUA_CONTINUE_131 = true
+						__DARKLUA_CONTINUE_143 = true
 						break -- filtered out by collect
 					end
 
@@ -5651,12 +6002,12 @@ local function synsaveinstance(...)
 							end
 						end
 						for _, Property in next, GetInheritedProps(entry.propClass) do
-							local __DARKLUA_CONTINUE_133 = false
+							local __DARKLUA_CONTINUE_145 = false
 							repeat
 								local PropertyName = Property.Name
 
 								if IgnoreProperties[PropertyName] then
-									__DARKLUA_CONTINUE_133 = true
+									__DARKLUA_CONTINUE_145 = true
 									break
 								end
 
@@ -5667,7 +6018,7 @@ local function synsaveinstance(...)
 
 								raw = readProperty(instance, Property)
 								if raw == __BREAK then
-									__DARKLUA_CONTINUE_133 = true
+									__DARKLUA_CONTINUE_145 = true
 									break
 								end
 
@@ -5681,20 +6032,26 @@ local function synsaveinstance(...)
 										default_instance[PropertyName] = index(new_def_inst, PropertyName)
 									end
 									if default_instance[PropertyName] == raw then
-										__DARKLUA_CONTINUE_133 = true
+										__DARKLUA_CONTINUE_145 = true
 										break
 									end
 								end
 
-								-- if PropertyName == "AttributesSerialize" and raw ~= "" then -- TODO unreleased yet
-								-- 	for name, v in instance:GetAttributes() do
-								-- 		if typeof(v) == "InstanceHandle" then
-								-- 			savebuffer[savebuffer_size] =
-								-- 				ReturnProperty("Ref", "__attrRef_" .. name, refs[v] ~= nil and refs[v] or "null")
-								-- 			savebuffer_size += 1
-								-- 		end
-								-- 	end
-								-- end
+								-- XML keeps instance references out of the blob: the engine writes
+								-- one sibling <Ref> per instance attribute, named __attrRef_<name>.
+								if PropertyName == "AttributesSerialize" and raw ~= "" then
+									for name, value in next, instance:GetAttributes() do
+										if typeof(value) == "InstanceHandle" then
+											local ref = attributeRefOfHandle(value)
+
+											if ref ~= nil then
+												savebuffer[savebuffer_size] =
+													ReturnProperty("Ref", "__attrRef_" .. name, ref)
+												savebuffer_size = savebuffer_size + 1
+											end
+										end
+									end
+								end
 
 								if SharedBinaryStrings and ValueType == "BinaryString" then
 									ValueType = "SharedString"
@@ -5719,7 +6076,7 @@ local function synsaveinstance(...)
 										encoder = XML_Encoders[Optional]
 										if encoder then
 											if raw == nil then
-												__DARKLUA_CONTINUE_133 = true
+												__DARKLUA_CONTINUE_145 = true
 												break
 											end
 											value, tag = ReturnValueAndTag(raw, ValueType, encoder)
@@ -5733,9 +6090,9 @@ local function synsaveinstance(...)
 								else
 									warn("UNSUPPORTED XML TYPE (OPEN A GITHUB ISSUE): ", PropertyName, ValueType)
 								end
-								__DARKLUA_CONTINUE_133 = true
+								__DARKLUA_CONTINUE_145 = true
 							until true
-							if not __DARKLUA_CONTINUE_133 then
+							if not __DARKLUA_CONTINUE_145 then
 								break
 							end
 						end
@@ -5755,9 +6112,9 @@ local function synsaveinstance(...)
 
 					savebuffer[savebuffer_size] = "</Item>"
 					savebuffer_size = savebuffer_size + 1
-					__DARKLUA_CONTINUE_131 = true
+					__DARKLUA_CONTINUE_143 = true
 				until true
-				if not __DARKLUA_CONTINUE_131 then
+				if not __DARKLUA_CONTINUE_143 then
 					break
 				end
 			end
@@ -5900,8 +6257,12 @@ local function synsaveinstance(...)
 			local helpText = [[
 		ServerStorage, ServerScriptService and Server Scripts are IMPOSSIBLE to save because of FilteringEnabled.
 
+		Images, meshes, textures, sounds etc. failed to load or look invisible? Those assets are private. Try https://github.com/kartFr/Asset-Reuploader or similar.
+
 		Player doesn't spawn? Move or delete the scripts in StarterPlayer, then run game:GetService("Players").CharacterAutoLoads = true
 		Use "Play Here" instead of "Play" to spawn where your Camera is.
+
+		GUI missing from StarterGui? Save again with IsolatePlayers = true, then check Players/<LocalPlayer>/PlayerGui.
 
 		Chat broken? Delete everything in TextChatService/Chat, or run game:GetService("Chat"):ClearAllChildren() game:GetService("TextChatService"):ClearAllChildren()
 
@@ -5968,6 +6329,27 @@ local function synsaveinstance(...)
 						.. "\n\n"
 				end
 
+				local flattenedNote = ""
+				if next(FlattenedInfo) then
+					local seen, paths = {}, {}
+					for anchor in next, FlattenedInfo do
+						local top = anchor
+						while top.Parent and top.Parent.Name == anchor.Name do
+							top = top.Parent
+						end
+						local path = top:GetFullName()
+						if not seen[path] then
+							seen[path] = true
+							paths[#paths + 1] = path
+						end
+					end
+					flattenedNote =
+						`\t\tNOTE: instances nested deeper than {MaxDepth} levels were moved up under their depth-{MaxDepth} ancestor (nothing deleted): {table.concat(
+							paths,
+							", "
+						)}\n\n`
+				end
+
 				local failedTypes, crashTypes = {}, {}
 				for datatype, state in next, GHP do
 					if state == "crashed" then
@@ -6023,6 +6405,7 @@ local function synsaveinstance(...)
 					"--[[\n",
 					"\t\tThank you for using UniversalSynSaveInstance (Join to Copy Games) https://discord.gg/wx4ThpAsmw\n\n",
 					recoveredNote,
+					flattenedNote,
 					ghpFailureHeader,
 					writerFailureHeader,
 					binaryNote,
@@ -6107,6 +6490,8 @@ local function synsaveinstance(...)
 
 		local chunks = OPTIONS.Binary and emitBinary(ctx) or emitXML(ctx)
 
+		attributeRefOfHandle = nil
+
 		if OPTIONS.ReadMe then
 			stampElapsed(chunks, os.clock() - elapse_t)
 		end
@@ -6178,11 +6563,20 @@ local function synsaveinstance(...)
 	local function Connect(event, func)
 		table.insert(Connections, event:Connect(func))
 	end
-	local function Cleanup()
+	local function Cleanup(aborted)
 		for _, connection in next, Connections do
 			connection:Disconnect()
 		end
-		GLOBAL_ENV[placename] = nil
+		USSI.SavedFiles[placename] = nil
+		if aborted then
+			if OPTIONS.BoostFPS then
+				pcall(service.RunService.Set3dRenderingEnabled, service.RunService, true)
+			end
+			if USSI.StatusGui then
+				USSI.StatusGui:Destroy()
+				USSI.StatusGui = nil
+			end
+		end
 	end
 	do
 		local Players = service.Players
@@ -6213,12 +6607,12 @@ local function synsaveinstance(...)
 		end
 	end
 
-	if OPTIONS.SafeMode and CustomOptions_valid["KillAllScripts"] == nil then
+	if OPTIONS.SafeMode and SaveInstanceOptions_valid["KillAllScripts"] == nil then
 		OPTIONS.KillAllScripts = true
 	end
 
-	if OPTIONS.KillAllScripts and not GLOBAL_ENV.USSI_KAS then
-		GLOBAL_ENV.USSI_KAS = true
+	if OPTIONS.KillAllScripts and not USSI.KillAllScripts then
+		USSI.KillAllScripts = true
 		-- * partial credits @centerepic
 		game:GetService("ScriptContext"):SetTimeout(math.clamp(SaveCacheInterval * 0.000047, 20, 30))
 
@@ -6267,13 +6661,13 @@ local function synsaveinstance(...)
 		IgnoreList.StarterPlayer = false
 	end
 
-	if not IsolatePlayers and CustomOptions_valid.SaveNotCreatable == nil then
+	if not IsolatePlayers and SaveInstanceOptions_valid.SaveNotCreatable == nil then
 		IgnoreList.Player = true
 	end
 
 	if OPTIONS.ShowStatus then
 		do
-			local Exists = GLOBAL_ENV.USSI_statustext
+			local Exists = USSI.StatusGui
 			if Exists then
 				Exists:Destroy()
 			end
@@ -6281,7 +6675,7 @@ local function synsaveinstance(...)
 
 		local StatusGui = Instance.new("ScreenGui")
 
-		GLOBAL_ENV.USSI_statustext = StatusGui
+		USSI.StatusGui = StatusGui
 
 		StatusGui.DisplayOrder = 2e9
 		pcall(function() -- ? Compatibility with level 2
@@ -6334,10 +6728,10 @@ local function synsaveinstance(...)
 			end
 		end
 	end
-	local kickSnapshot = GLOBAL_ENV.USSI_kicksnapshot
+	local kickSnapshot = USSI.KickSnapshot
 	if not kickSnapshot then
 		kickSnapshot = {}
-		GLOBAL_ENV.USSI_kicksnapshot = kickSnapshot
+		USSI.KickSnapshot = kickSnapshot
 	end
 
 	local function snapshotKick(LocalPlayer)
@@ -6389,7 +6783,7 @@ local function synsaveinstance(...)
 			ensureTextRendered()
 		end)
 
-		if CustomOptions_valid["BoostFPS"] == nil then
+		if SaveInstanceOptions_valid["BoostFPS"] == nil then
 			OPTIONS.BoostFPS = true
 		end
 	end
@@ -6454,7 +6848,7 @@ local function synsaveinstance(...)
 
 	local RiskyOption = OPTIONS.RiskyServicesDisabled
 	RiskyServicesDisabled = type(RiskyOption) == "table" and table.clone(RiskyOption)
-	if not gethiddenproperty and CustomOptions_valid.RiskyServicesDisabled == nil then
+	if not gethiddenproperty and SaveInstanceOptions_valid.RiskyServicesDisabled == nil then
 		RiskyServicesDisabled.UGC = false
 	end
 	gethiddenproperty_fallback = nil
@@ -6551,7 +6945,7 @@ local function synsaveinstance(...)
 
 				local statusShown
 				for _, check in next, GHP_SELF_CHECKS do
-					local __DARKLUA_CONTINUE_159 = false
+					local __DARKLUA_CONTINUE_174 = false
 					repeat
 						local key = check.key
 						if key then
@@ -6561,19 +6955,19 @@ local function synsaveinstance(...)
 									gethiddenproperty = nil
 									break
 								end
-								__DARKLUA_CONTINUE_159 = true
+								__DARKLUA_CONTINUE_174 = true
 								break
 							elseif state and check.fatal and state ~= "ok" then
 								gethiddenproperty = nil
 								break
 							elseif state and not check.retest then
-								__DARKLUA_CONTINUE_159 = true
+								__DARKLUA_CONTINUE_174 = true
 								break
 							end
 						end
 
 						if check.dep and GHP[check.dep] == "crashed" then
-							__DARKLUA_CONTINUE_159 = true
+							__DARKLUA_CONTINUE_174 = true
 							break
 						end
 
@@ -6596,15 +6990,15 @@ local function synsaveinstance(...)
 							gethiddenproperty = nil
 							break
 						end
-						__DARKLUA_CONTINUE_159 = true
+						__DARKLUA_CONTINUE_174 = true
 					until true
-					if not __DARKLUA_CONTINUE_159 then
+					if not __DARKLUA_CONTINUE_174 then
 						break
 					end
 				end
 			end
 
-			if not gethiddenproperty and CustomOptions_valid.RiskyServicesDisabled == nil then
+			if not gethiddenproperty and SaveInstanceOptions_valid.RiskyServicesDisabled == nil then
 				RiskyServicesDisabled.UGC = false
 				gethiddenproperty_fallback = function(instance, propertyName)
 					-- * This helps in reading: Vector3int16, OptionalCoordinateFrame DataTypes. It also acts as an almost entire fallback for gethiddenproperty in case it is missing
@@ -6731,9 +7125,8 @@ local function synsaveinstance(...)
 			)
 
 			if not base64encode then
-				warn("base64encode not found")
-				Cleanup()
-				return
+				Cleanup(true)
+				return error("saveinstance: base64encode not found", 2)
 			end
 
 			local function b64DecWorks(f)
@@ -6830,10 +7223,8 @@ local function synsaveinstance(...)
 			if ok then
 				ClassList = result
 			else
-				warn("Failed to load the API Dump")
-				warn(result)
-				Cleanup()
-				return
+				Cleanup(true)
+				return error("saveinstance: failed to load the API Dump: " .. tostring(result), 2)
 			end
 		end
 	end
@@ -6868,6 +7259,11 @@ local function synsaveinstance(...)
 
 	Cleanup()
 
+	if ok and not (CopyToClipboard or Callback) and isfile and not isfile(placename) then
+		ok = false
+		err = "saveinstance: the output file was not created: " .. placename
+	end
+
 	elapse_t = os.clock() - elapse_t
 	local Log10 = math.log10(elapse_t)
 	local ExtraTime = 10
@@ -6895,9 +7291,17 @@ local function synsaveinstance(...)
 		end)
 	end
 
-	if OPTIONS.ShutdownWhenDone and ok then
+	if not ok then
+		return error(err, 2)
+	end
+
+	if OPTIONS.ShutdownWhenDone then
 		task.wait(Log10 * 2 + ExtraTime)
 		game:Shutdown()
+	end
+
+	if not (CopyToClipboard or Callback) then
+		return placename
 	end
 end
 
