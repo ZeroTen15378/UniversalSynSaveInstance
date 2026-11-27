@@ -83,8 +83,10 @@ body:
             fn, src = fetch(Params.BackupURL)
         end
         if fn then
-            pcall(makefolder, Params.USSI_FOLDER)
-            pcall(writefile, Cache, src)
+            task.spawn(function()
+                pcall(makefolder, Params.USSI_FOLDER)
+                pcall(writefile, Cache, src)
+            end)
         else
             local ok, cached = pcall(readfile, Cache)
             fn = ok and cached and cached ~= "" and loadstring(cached, Params.USSI)
