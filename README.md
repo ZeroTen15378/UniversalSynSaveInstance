@@ -8,10 +8,36 @@
 
 ```lua
 local Params = {
- RepoURL = "https://raw.githubusercontent.com/luau/UniversalSynSaveInstance/main/",
- SSI = "saveinstance",
+	RepoURL = "https://raw.githubusercontent.com/luau/UniversalSynSaveInstance/main/",
+	BackupURL = "https://codeberg.org/phoriah/UniversalSynSaveInstance/raw/branch/main/",
+	SSI = "saveinstance",
 }
-local synsaveinstance = loadstring(game:HttpGet(Params.RepoURL .. Params.SSI .. ".luau", true), Params.SSI)()
+local Cache = "ussi_cache/" .. Params.SSI .. ".luau"
+local function loadRemote(base)
+	local ok, src = pcall(game.HttpGet, game, base .. Params.SSI .. ".luau", true)
+	if not ok or type(src) ~= "string" or src == "" then
+		return nil
+	end
+	local fn = loadstring(src, Params.SSI)
+	if type(fn) == "function" then
+		return fn, src
+	end
+end
+local fn, src = loadRemote(Params.RepoURL)
+if not fn and Params.BackupURL and Params.BackupURL ~= "" then
+	fn, src = loadRemote(Params.BackupURL)
+end
+if fn then
+	if writefile then
+		if makefolder then
+			pcall(makefolder, "ussi_cache")
+		end
+		pcall(writefile, Cache, src)
+	end
+elseif isfile and readfile and isfile(Cache) then
+	fn = loadstring(readfile(Cache), Params.SSI)
+end
+local synsaveinstance = assert(type(fn) == "function" and fn, "Failed to load " .. Params.SSI)()
 local Options = {} -- Documentation here https://luau.github.io/UniversalSynSaveInstance/api/UniversalSynSaveInstance
 synsaveinstance(Options)
 ```
