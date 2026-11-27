@@ -1,10 +1,13 @@
 title = "Universal Syn SaveInstance"
+gitSourceBranch = "main"
 
 [home]
 enabled = true
 bannerImage = "logo.png"
 
 [docusaurus]
+url = "https://phoriah.codeberg.page"
+baseUrl = "/UniversalSynSaveInstance/"
 favicon = "favicon.png"
 tagline = "A universal saveinstance revival. This is an independent, unofficial project. We are not affiliated with, endorsed by, or officially connected to Roblox Corporation. ''Luau'' is a trademark of Roblox Corporation."
 
@@ -19,6 +22,11 @@ href = "https://ko-fi.com/M4M1JNH5G"
 label = "Support"
 position = "right"
 
+[[navbar.items]]
+href = "https://codeberg.org/phoriah/UniversalSynSaveInstance"
+label = "Codeberg"
+position = "right"
+
 [navbar.logo]
 src = "favicon.png"
 
@@ -28,6 +36,12 @@ label = "Discord"
 [[footer.links]]
 href = "https://ko-fi.com/M4M1JNH5G"
 label = "Support"
+[[footer.links]]
+href = "https://luau.github.io/UniversalSynSaveInstance/api/UniversalSynSaveInstance"
+label = "Docs (GitHub Pages)"
+[[footer.links]]
+href = "https://phoriah.codeberg.page/UniversalSynSaveInstance/api/UniversalSynSaveInstance"
+label = "Docs (Codeberg Pages)"
 
 [footer.logo]
 src = "favicon.png"
