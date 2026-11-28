@@ -4485,12 +4485,35 @@ local function synsaveinstance(...)
 			placename = hasExtension and FilePath or (FilePath .. filetype)
 		else
 			if not cachedPlaceName then
-				local ok, info =
-					pcall(service.MarketplaceService.GetProductInfoAsync, service.MarketplaceService, game.PlaceId)
-				if ok then
-					cachedPlaceName = info.Name
-					USSI.PlaceName = cachedPlaceName
+				local placeId = game.PlaceId
+				local ok, pages = pcall(service.AssetService.GetGamePlacesAsync, service.AssetService)
+				if ok and pages then
+					while true do
+						local okPage, items = pcall(pages.GetCurrentPage, pages)
+						if okPage and items then
+							for _, entry in items do
+								if entry.PlaceId == placeId then
+									cachedPlaceName = entry.Name
+									break
+								end
+							end
+						end
+						if cachedPlaceName or pages.IsFinished then
+							break
+						end
+						if not pcall(pages.AdvanceToNextPageAsync, pages) then
+							break
+						end
+					end
 				end
+				if not cachedPlaceName then
+					local okInfo, info =
+						pcall(service.MarketplaceService.GetProductInfoAsync, service.MarketplaceService, placeId)
+					if okInfo and info then
+						cachedPlaceName = info.Name
+					end
+				end
+				USSI.PlaceName = cachedPlaceName
 			end
 
 			local PlaceName = cachedPlaceName and (game.PlaceId .. " " .. cachedPlaceName) or game.PlaceId
