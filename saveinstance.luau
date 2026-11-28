@@ -3692,6 +3692,7 @@ end
 --- @field Anonymous boolean | {Name: string?, UserId: number?} -- **RISKY:** Replace LocalPlayer.Name and UserId in the output. `true` replaces them with `"Roblox"` and `1`. You can also pass a table with `Name` and/or `UserId`. Name matching ignores case. This can also change other text or numbers that match. ___Default:___ false
 --- @field RiskyServicesDisabled {UGC: boolean?, Encoding: boolean?, Reflection: boolean?} -- Turn off services that some games may detect. `UGC` skips [UGCValidationService] (used for some hidden properties). `Encoding` skips [EncodingService]. `Reflection` skips [ReflectionService] (used for class data). Set a flag to `true` to skip that service. If you do not set `RiskyServicesDisabled` yourself, the UGC fallback turns on automatically when `gethiddenproperty` is missing. ___Default:___ {UGC = true, Encoding = false, Reflection = false}
 --- @field AvoidFileOverwrite boolean -- If `FilePath` is not set, add (1), (2), ... to the file name instead of overwriting an existing file. ___Default:___ true
+--- @field UnderscoreFileNames boolean -- Replace spaces with underscores in auto-generated file names (for example, `place_Baseplate.rbxl`), making them easier to handle in scripts, terminals, and URLs without quoting. Ignored when `FilePath` is set. ___Default:___ false
 --- @field AntiIdle boolean -- Stop Roblox from kicking you for being idle (not moving) for 20 minutes. ___Default:___ true
 --- @field CopyToClipboard boolean -- Copy the result to the clipboard (the copy/paste buffer) instead of writing a file. Your executor must support `setrbxclipboard`. Use this only for small saves. ___Default:___ false
 --- @field Callback ((data: string, chunks: {string}) -> ()) | false -- Call this function with the result instead of writing a file. It receives the full text and a list of chunks. If `CopyToClipboard` is also on, the clipboard is used instead. ___Default:___ false
@@ -3770,6 +3771,7 @@ end
 --- `DisableCompression = true` sets `CompressionMode = false`. `Overwrite = true` sets `AvoidFileOverwrite = false`.
 --- The script reads these before your options, so you cannot change them after the script starts.
 --- @field DisableCompression string -- `CompressionMode`
+--- @field FileNameSpaces string -- `UnderscoreFileNames`
 --- @field NoDecompile string -- `Decompile`
 --- @field noscripts string -- `Decompile`
 --- @field NullifyScripts string -- `Decompile`
@@ -3895,6 +3897,7 @@ local function synsaveinstance(...)
 		ReadMe = true,
 		FilePath = false,
 		AvoidFileOverwrite = true,
+		UnderscoreFileNames = false,
 		Object = false,
 		IsModel = false,
 
@@ -3998,6 +4001,7 @@ local function synsaveinstance(...)
 		},
 		OptionsAliasesInverse = {
 			DisableCompression = "CompressionMode",
+			FileNameSpaces = "UnderscoreFileNames",
 			NoDecompile = "Decompile",
 			noscripts = "Decompile",
 			NullifyScripts = "Decompile",
@@ -4358,9 +4362,19 @@ local function synsaveinstance(...)
 		return instance:IsA("LuaSourceContainer")
 	end
 
-	local function sanitizeFileName(str)
+	local function cleanFileName(str)
 		return string.sub(string.gsub(string.gsub(string.gsub(str, "[^%w _]", ""), " +", " "), " +$", ""), 1, 240)
 	end
+
+	local sanitizeFileName = if OPTIONS.UnderscoreFileNames
+		then function(str)
+			return string.sub(
+				string.match(string.gsub(string.gsub(str, "[^%w _]", ""), "[ _]+", "_"), "^_?(.*[^_])") or "",
+				1,
+				240
+			)
+		end
+		else cleanFileName
 
 	local EXEC_STATE_FILE = USSI_FOLDER .. "EXEC_STATE.json"
 	local EXEC_STATE_KEY
@@ -4374,7 +4388,7 @@ local function synsaveinstance(...)
 				execVersion = "0"
 			end
 		end
-		EXEC_STATE_KEY = sanitizeFileName(execName .. "_" .. execVersion .. "_" .. FULL_VERSION)
+		EXEC_STATE_KEY = cleanFileName(execName .. "_" .. execVersion .. "_" .. FULL_VERSION)
 		if readfile then
 			local ok, decoded = pcall(function()
 				return service.HttpService:JSONDecode(readfile(EXEC_STATE_FILE))
