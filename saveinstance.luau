@@ -3707,6 +3707,7 @@ end
 --- @field SaveCacheInterval number -- How much XML data the script holds in memory while saving. Lower values update the status more often but are slower. This does not write to disk. When `KillAllScripts` is on, this also sets the script timeout between 20 and 30 seconds. ___Default:___ 0x1600 * 10
 --- @field SharedBinaryStrings boolean -- Store the same binary data (meshes, images, ...) only once in the file. This makes saves with repeated data smaller. Files with all unique data can get slightly bigger. This is not an official Roblox format, but Studio can still open the file. ___Default:___ false
 --- @field TreatUnionsAsParts boolean -- Change all [PartOperation]s (unions and intersections) into [Part]s. **RISKY:** you lose the merged shape, but executors that cannot read unions will still show visible parts. ___Default:___ false
+--- @field RemovePackageLinks boolean -- Skip [PackageLink] objects so Roblox Studio does not prompt about or lock linked packages. You can also set `PreservePackageLinks = false` (inverse alias). ___Default:___ false
 --- @field ShutdownWhenDone boolean -- Close the game after a successful save. ___Default:___ false
 --- @field __DEBUG_MODE boolean | ((...any) -> ()) -- Print debug warnings for unusual cases. If you pass a function, the script uses it instead of `warn`. ___Default:___ false
 
@@ -3776,6 +3777,7 @@ end
 --- @field noscripts string -- `Decompile`
 --- @field NullifyScripts string -- `Decompile`
 --- @field Overwrite string -- `AvoidFileOverwrite`
+--- @field PreservePackageLinks string -- `RemovePackageLinks`
 --- @field RemovePlayerCharacters string -- `SavePlayerCharacters`
 --- @field RemovePlayers string -- `IsolatePlayers`
 --- @field SkipScripts string -- `Decompile`
@@ -3948,6 +3950,7 @@ local function synsaveinstance(...)
 		},
 		SharedBinaryStrings = false,
 		TreatUnionsAsParts = false,
+		RemovePackageLinks = false,
 		AlternativeWritefile = true,
 
 		OptionsAliases = { -- You can't really modify these as a user (because they're read before user's Options are loaded)
@@ -4006,6 +4009,7 @@ local function synsaveinstance(...)
 			noscripts = "Decompile",
 			NullifyScripts = "Decompile",
 			Overwrite = "AvoidFileOverwrite",
+			PreservePackageLinks = "RemovePackageLinks",
 			RemovePlayerCharacters = "SavePlayerCharacters",
 			RemovePlayers = "IsolatePlayers",
 			SkipScripts = "Decompile",
@@ -4222,6 +4226,10 @@ local function synsaveinstance(...)
 		arrayToDict(OPTIONS.IgnoreList, true),
 		arrayToDict(OPTIONS.IgnoreProperties),
 		arrayToDict(OPTIONS.NotCreatableFixes, true, "Folder")
+
+	if OPTIONS.RemovePackageLinks then
+		IgnoreList.PackageLink = true
+	end
 
 	local CopyToClipboard = OPTIONS.CopyToClipboard
 	local Callback = OPTIONS.Callback
@@ -6152,7 +6160,7 @@ local function synsaveinstance(...)
 			local NilInstancesFixes = OPTIONS.NilInstancesFixes
 
 			for _, instance in global_container.getnilinstances() do
-				if instance:IsA("ServiceProvider") then -- ? game, UserSettings & GlobalSettings roots; their services (e.g. UserGameSettings) can't be parented elsewhere
+				if instance:IsA("ServiceProvider") or OPTIONS.RemovePackageLinks and instance.ClassName == "PackageLink" then -- ? game, UserSettings & GlobalSettings roots; their services (e.g. UserGameSettings) can't be parented elsewhere
 					instance = nil
 				else
 					local ClassName = instance.ClassName
