@@ -3708,6 +3708,7 @@ end
 --- @field SharedBinaryStrings boolean -- Store the same binary data (meshes, images, ...) only once in the file. This makes saves with repeated data smaller. Files with all unique data can get slightly bigger. This is not an official Roblox format, but Studio can still open the file. ___Default:___ false
 --- @field TreatUnionsAsParts boolean -- Change all [PartOperation]s (unions and intersections) into [Part]s. **RISKY:** you lose the merged shape, but executors that cannot read unions will still show visible parts. ___Default:___ false
 --- @field RemovePackageLinks boolean -- Skip [PackageLink] objects so Roblox Studio does not prompt about or lock linked packages. You can also set `PreservePackageLinks = false` (inverse alias). ___Default:___ false
+--- @field RepairCameraType boolean -- Place exports only: change `workspace.CurrentCamera.CameraType` to `Custom` when it is another type (such as `Scriptable`) so the camera is not stuck in Roblox Studio. You can also set `PreserveCameraType = false` (inverse alias). ___Default:___ false
 --- @field ShutdownWhenDone boolean -- Close the game after a successful save. ___Default:___ false
 --- @field __DEBUG_MODE boolean | ((...any) -> ()) -- Print debug warnings for unusual cases. If you pass a function, the script uses it instead of `warn`. ___Default:___ false
 
@@ -3728,6 +3729,7 @@ end
 --- @field DecompilerTimeout string -- `DecompileTimeout`
 --- @field EmbedBytecode string -- `SaveBytecode`
 --- @field FileName string -- `FilePath`
+--- @field FixCameraType string -- `RepairCameraType`
 --- @field IgnoreArchivable string -- `IgnoreNotArchivable`
 --- @field IgnoreClasses string -- `IgnoreList`
 --- @field IgnoreDefaultProps string -- `IgnoreDefaultProperties`
@@ -3743,6 +3745,7 @@ end
 --- @field Path string -- `FilePath`
 --- @field Players string -- `IsolatePlayers`
 --- @field Progress string -- `ShowStatus`
+--- @field ResetCameraType string -- `RepairCameraType`
 --- @field Root string -- `Object`
 --- @field SaveAsBinary string -- `Binary`
 --- @field SaveCharacters string -- `SavePlayerCharacters`
@@ -3773,10 +3776,12 @@ end
 --- The script reads these before your options, so you cannot change them after the script starts.
 --- @field DisableCompression string -- `CompressionMode`
 --- @field FileNameSpaces string -- `UnderscoreFileNames`
+--- @field KeepCameraType string -- `RepairCameraType`
 --- @field NoDecompile string -- `Decompile`
 --- @field noscripts string -- `Decompile`
 --- @field NullifyScripts string -- `Decompile`
 --- @field Overwrite string -- `AvoidFileOverwrite`
+--- @field PreserveCameraType string -- `RepairCameraType`
 --- @field PreservePackageLinks string -- `RemovePackageLinks`
 --- @field RemovePlayerCharacters string -- `SavePlayerCharacters`
 --- @field RemovePlayers string -- `IsolatePlayers`
@@ -3951,6 +3956,7 @@ local function synsaveinstance(...)
 		SharedBinaryStrings = false,
 		TreatUnionsAsParts = false,
 		RemovePackageLinks = false,
+		RepairCameraType = false,
 		AlternativeWritefile = true,
 
 		OptionsAliases = { -- You can't really modify these as a user (because they're read before user's Options are loaded)
@@ -3966,6 +3972,7 @@ local function synsaveinstance(...)
 			DecompilerTimeout = "DecompileTimeout",
 			EmbedBytecode = "SaveBytecode",
 			FileName = "FilePath",
+			FixCameraType = "RepairCameraType",
 			IgnoreArchivable = "IgnoreNotArchivable",
 			IgnoreClasses = "IgnoreList",
 			IgnoreDefaultProps = "IgnoreDefaultProperties",
@@ -3981,6 +3988,7 @@ local function synsaveinstance(...)
 			Path = "FilePath",
 			Players = "IsolatePlayers",
 			Progress = "ShowStatus",
+			ResetCameraType = "RepairCameraType",
 			Root = "Object",
 			SaveAsBinary = "Binary",
 			SaveCharacters = "SavePlayerCharacters",
@@ -4005,10 +4013,12 @@ local function synsaveinstance(...)
 		OptionsAliasesInverse = {
 			DisableCompression = "CompressionMode",
 			FileNameSpaces = "UnderscoreFileNames",
+			KeepCameraType = "RepairCameraType",
 			NoDecompile = "Decompile",
 			noscripts = "Decompile",
 			NullifyScripts = "Decompile",
 			Overwrite = "AvoidFileOverwrite",
+			PreserveCameraType = "RepairCameraType",
 			PreservePackageLinks = "RemovePackageLinks",
 			RemovePlayerCharacters = "SavePlayerCharacters",
 			RemovePlayers = "IsolatePlayers",
@@ -4353,11 +4363,12 @@ local function synsaveinstance(...)
 
 	local SharedBinaryStrings = OPTIONS.SharedBinaryStrings
 
-	local ToSaveList, ldecompile, placename, elapse_t, SaveNotCreatableWillBeEnabled, RecoveredScripts, FlattenedInfo
+	local ToSaveList, ldecompile, placename, elapse_t, SaveNotCreatableWillBeEnabled, RecoveredScripts, FlattenedInfo, ChangesMade
 
 	if OPTIONS.ReadMe then
 		RecoveredScripts = {}
 		FlattenedInfo = {}
+		ChangesMade = {}
 	end
 
 	if Object == game then
@@ -6314,6 +6325,11 @@ local function synsaveinstance(...)
 					flattenedNote = `\t\tNOTE: instances nested deeper than {MaxDepth} levels were moved up under their depth-{MaxDepth} ancestor (nothing deleted): {table.concat(paths, ", ")}\n\n`
 				end
 
+				local changesNote = ""
+				if #ChangesMade ~= 0 then
+					changesNote = "\t\tChanges made:\n\n\t\t- " .. table.concat(ChangesMade, "\n\t\t- ") .. "\n\n"
+				end
+
 				local failedTypes, crashTypes = {}, {}
 				for datatype, state in GHP do
 					if state == "crashed" then
@@ -6365,6 +6381,7 @@ local function synsaveinstance(...)
 					"\t\tThank you for using UniversalSynSaveInstance (Join to Copy Games) https://discord.gg/wx4ThpAsmw\n\n",
 					recoveredNote,
 					flattenedNote,
+					changesNote,
 					ghpFailureHeader,
 					writerFailureHeader,
 					binaryNote,
@@ -6446,6 +6463,26 @@ local function synsaveinstance(...)
 			end
 		end
 		ctx.mainRoots = mainRoots
+
+		if not IsModel and OPTIONS.RepairCameraType then
+			local cam = service.Workspace.CurrentCamera
+			if cam and ctx.entries[cam] then
+				local ok, camType = pcall(index, cam, "CameraType")
+				if ok and camType and camType ~= Enum.CameraType.Custom then
+					local ov = InstancesOverrides[cam]
+					if not ov then
+						ov = { Properties = {} }
+						InstancesOverrides[cam] = ov
+					elseif not ov.Properties then
+						ov.Properties = {}
+					end
+					ov.Properties.CameraType = Enum.CameraType.Custom
+					if ChangesMade then
+						table.insert(ChangesMade, "Changed CameraType to Custom (Was: " .. camType.Name .. ")")
+					end
+				end
+			end
+		end
 
 		local chunks = OPTIONS.Binary and emitBinary(ctx) or emitXML(ctx)
 
