@@ -66,7 +66,50 @@ local USSI_FOLDER = "ussi_cache/"
 
 pcall(makefolder, USSI_FOLDER)
 
-local function loadSomeHub(filename)
+local noop = function() end
+local lazyStub = setmetatable({}, {
+	__index = function()
+		return noop
+	end,
+})
+local BASE_FLAT_ENV = {
+	buffer = buffer,
+	bit32 = bit32,
+	math = math,
+	string = string,
+	table = table,
+	utf8 = utf8,
+	setmetatable = setmetatable,
+	getmetatable = getmetatable,
+	rawget = rawget,
+	rawset = rawset,
+	typeof = typeof,
+	type = type,
+	error = error,
+	pcall = pcall,
+	xpcall = xpcall,
+	assert = assert,
+	select = select,
+	next = next,
+	pairs = pairs,
+	ipairs = ipairs,
+	tostring = tostring,
+	tonumber = tonumber,
+	unpack = unpack,
+}
+local function runWithFlatEnv(fn, stubRequire)
+	local env = table.clone(BASE_FLAT_ENV)
+	if stubRequire then
+		env.require = function()
+			return lazyStub
+		end
+	end
+	setmetatable(env, { __index = getfenv(fn) })
+	setfenv(fn, env)
+	return fn()
+end
+
+local function loadSomeHub(filename, useFlatEnv)
 	local cache = USSI_FOLDER .. filename .. ".luau"
 	local function fetch(base)
 		local ok, src = pcall(game.HttpGet, game, base .. filename .. ".luau", true)
@@ -82,10 +125,14 @@ local function loadSomeHub(filename)
 		local ok, cached = pcall(readfile, cache)
 		fn = ok and cached and cached ~= "" and loadstring(cached, filename)
 	end
-	return assert(fn, "Failed to load " .. filename)()
+	local compiled = assert(fn, "Failed to load " .. filename)
+	if useFlatEnv then
+		return runWithFlatEnv(compiled)
+	end
+	return compiled()
 end
 
-local StreamBuffer = loadSomeHub("StreamBuffer")
+local StreamBuffer = loadSomeHub("StreamBuffer", true)
 
 local global_container
 do
@@ -6125,8 +6172,7 @@ local function synsaveinstance(...)
 			end
 		end
 
-		savebuffer[savebuffer_size] =
-			"</roblox>"
+		savebuffer[savebuffer_size] = "</roblox>"
 		savebuffer_size += 1
 		save_cache()
 		return chunks
@@ -6171,7 +6217,10 @@ local function synsaveinstance(...)
 			local NilInstancesFixes = OPTIONS.NilInstancesFixes
 
 			for _, instance in global_container.getnilinstances() do
-				if instance:IsA("ServiceProvider") or OPTIONS.RemovePackageLinks and instance.ClassName == "PackageLink" then -- ? game, UserSettings & GlobalSettings roots; their services (e.g. UserGameSettings) can't be parented elsewhere
+				if
+					instance:IsA("ServiceProvider")
+					or OPTIONS.RemovePackageLinks and instance.ClassName == "PackageLink"
+				then -- ? game, UserSettings & GlobalSettings roots; their services (e.g. UserGameSettings) can't be parented elsewhere
 					instance = nil
 				else
 					local ClassName = instance.ClassName
@@ -6322,7 +6371,11 @@ local function synsaveinstance(...)
 							paths[#paths + 1] = path
 						end
 					end
-					flattenedNote = `\t\tNOTE: instances nested deeper than {MaxDepth} levels were moved up under their depth-{MaxDepth} ancestor (nothing deleted): {table.concat(paths, ", ")}\n\n`
+					flattenedNote =
+						`\t\tNOTE: instances nested deeper than {MaxDepth} levels were moved up under their depth-{MaxDepth} ancestor (nothing deleted): {table.concat(
+							paths,
+							", "
+						)}\n\n`
 				end
 
 				local changesNote = ""
@@ -7060,13 +7113,14 @@ local function synsaveinstance(...)
 			-- Credits @daily3014 & @XoifaiI
 			local rbxcrypt_encode, rbxcrypt_decode
 			pcall(function()
-				local rbxcrypt_b64 = loadstring(
+				local fn = loadstring(
 					game:HttpGet(
 						"https://raw.githubusercontent.com/daily3014/rbx-algorithms/refs/heads/main/src/Encoding/Base64.luau",
 						true
 					),
 					"Base64"
-				)()
+				)
+				local rbxcrypt_b64 = runWithFlatEnv(fn)
 				local enc = rbxcrypt_b64.Encode
 				rbxcrypt_encode = function(raw)
 					return buffer.tostring(enc(buffer.fromstring(raw)))
@@ -7182,14 +7236,21 @@ local function synsaveinstance(...)
 				COMPRESS_TEST
 			)
 
-			-- Credits @RiskoZS
-			local llz4_compress
+			-- Credits @daily3014
+			local rbxalgo_lz4_compress
 			pcall(function()
-				local llz4 = loadstring(
-					game:HttpGet("https://raw.githubusercontent.com/RiskoZS/llz4/refs/heads/main/llz4.luau", true),
-					"llz4"
-				)()
-				llz4_compress = llz4.compress
+				local fn = loadstring(
+					game:HttpGet(
+						"https://raw.githubusercontent.com/daily3014/rbx-algorithms/refs/heads/main/src/Compression/LZ4.luau",
+						true
+					),
+					"LZ4"
+				)
+				local lz4 = runWithFlatEnv(fn, true)
+				local compressBlock = lz4.CompressBlock
+				rbxalgo_lz4_compress = function(raw)
+					return buffer.tostring(compressBlock(raw))
+				end
 			end)
 
 			local LZ4_PROBE = "\1\2\3\4\5\6\7\8"
@@ -7201,7 +7262,8 @@ local function synsaveinstance(...)
 					and string.byte(out, 1) == #LZ4_PROBE * 16
 					and string.sub(out, 2) == LZ4_PROBE
 			end
-			lz4compress = pickFastestBy("lz4compress", { lz4compress, llz4_compress }, lz4Works, 10, COMPRESS_TEST)
+			lz4compress =
+				pickFastestBy("lz4compress", { lz4compress, rbxalgo_lz4_compress }, lz4Works, 10, COMPRESS_TEST)
 		end
 
 		do
