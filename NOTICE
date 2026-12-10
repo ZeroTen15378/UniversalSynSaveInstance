@@ -1,0 +1,25 @@
+UniversalSynSaveInstance
+
+Upstream project: https://github.com/luau/UniversalSynSaveInstance
+Upstream mirror:   https://codeberg.org/phoriah/UniversalSynSaveInstance
+Upstream author:   phoriah and contributors
+
+This repository is a derivative work. The upstream code is licensed under the
+GNU Affero General Public License v3.0 with additional terms added under its
+Section 7(b). The complete upstream license text, including those terms, is
+reproduced unchanged in LICENSE-AGPL-3.0.
+
+Those upstream terms still apply to the upstream code:
+
+- Credit string: UniversalSynSaveInstance https://discord.gg/wx4ThpAsmw
+- Do not claim authorship of the upstream source code.
+- Keep the upstream license available; it is LICENSE-AGPL-3.0 in this tree.
+
+Changes and additions made in this repository by Night5449791 are released
+under the MIT license in LICENSE. Where the two licenses disagree, the
+AGPL-3.0 text in LICENSE-AGPL-3.0 governs the upstream portions.
+
+Third-party components keep their own licenses:
+
+- SomeHub (StreamBuffer and related modules) is loaded at runtime from
+  https://github.com/luau/SomeHub and is not vendored here.
