@@ -9,8 +9,8 @@
 	```
 ]=]
 
-local IRIS_LOADER = "https://raw.githubusercontent.com/Night5449791/BetterIris/main/loader.lua"
-local USSI_SOURCE = "https://raw.githubusercontent.com/ZeroTen15378/UniversalSynSaveInstance/main/saveinstance.luau"
+local irisLoader = "https://raw.githubusercontent.com/Night5449791/BetterIris/main/loader.lua"
+local ussiSource = "https://raw.githubusercontent.com/ZeroTen15378/UniversalSynSaveInstance/main/saveinstance.luau"
 
 local function fetch(url, label)
 	local ok, body = pcall(game.HttpGet, game, url, true)
@@ -36,10 +36,10 @@ local function compile(source, name)
 	return result
 end
 
-local Iris = compile(fetch(IRIS_LOADER, "BetterIris loader"), "BetterIris")
+local Iris = compile(fetch(irisLoader, "BetterIris loader"), "BetterIris")
 Iris.Init()
 
-local synsaveinstance = compile(fetch(USSI_SOURCE, "saveinstance"), "saveinstance")
+local synsaveinstance = compile(fetch(ussiSource, "saveinstance"), "saveinstance")
 
 local mode = Iris.State("optimized")
 local filePath = Iris.State("")

@@ -31,14 +31,14 @@ local function arrayToDict(t, mixedMode, valueOverride, typeStrict)
 	return tmp
 end
 
-local GLOBAL_ENV = getgenv and getgenv() or _G or shared
+local globalEnv = getgenv and getgenv() or _G or shared
 
 -- * Single shared-env entry point: caches expensive per-session state (place name, decompile cache, ...)
 -- * so a full script reload doesn't have to rebuild it.
-local USSI = GLOBAL_ENV.USSI
+local USSI = globalEnv.USSI
 if not USSI then
 	USSI = {}
-	GLOBAL_ENV.USSI = USSI
+	globalEnv.USSI = USSI
 end
 
 -- * Instances that aborted an earlier save, so `Resume` can skip them next time.
@@ -74,12 +74,12 @@ local service = setmetatable({}, {
 local readfile = readfile
 local writefile = writefile
 
-local USSI_FOLDER = "ussi_cache/"
+local ussiFolder = "ussi_cache/"
 
-pcall(makefolder, USSI_FOLDER)
+pcall(makefolder, ussiFolder)
 
 local function loadSomeHub(filename)
-	local cache = USSI_FOLDER .. filename .. ".luau"
+	local cache = ussiFolder .. filename .. ".luau"
 	local function fetch(base)
 		local ok, src = pcall(game.HttpGet, game, base .. filename .. ".luau", true)
 		return ok and src and src ~= "" and loadstring(src, filename), src
@@ -124,7 +124,7 @@ end
 
 local identify_executor = identifyexecutor or getexecutorname or whatexecutor
 
-local EXECUTOR_NAME = identify_executor and identify_executor() or ""
+local executorId = identify_executor and identify_executor() or ""
 
 local setrbxclipboard = global_container.setrbxclipboard
 
@@ -163,26 +163,26 @@ end
 
 local cachedPlaceName = USSI.PlaceName
 
-local FULL_VERSION
+local fullVersion
 
 if not pcall(function()
-	FULL_VERSION = version()
+	fullVersion = version()
 end) then
 	if not pcall(function()
-		FULL_VERSION = settings():GetService("DebugSettings").RobloxVersion
+		fullVersion = settings():GetService("DebugSettings").RobloxVersion
 	end) then
 		if not pcall(function()
-			FULL_VERSION = service.RunService:GetRobloxVersion()
+			fullVersion = service.RunService:GetRobloxVersion()
 		end) then
-			FULL_VERSION = "UNKNOWN"
+			fullVersion = "UNKNOWN"
 		end
 	end
 end
 
-local CLIENT_VERSION = tonumber(string.match(FULL_VERSION, "%d+%.(%d+)")) or 9e9
+local clientVersion = tonumber(string.match(fullVersion, "%d+%.(%d+)")) or 9e9
 local __BREAK = "__BREAK" .. service.HttpService:GenerateGUID(false)
 
-local REFLECTION_FILTER = {
+local reflectionFilter = {
 	Security = SecurityCapabilities.new(unpack(Enum.SecurityCapability:GetEnumItems())),
 	ExcludeDisplay = true,
 	ExcludeInherited = true,
@@ -309,9 +309,9 @@ local function rawBasisString(r00, r01, r02, r10, r11, r12, r20, r21, r22)
 	return buffer.tostring(rotationBuffer)
 end
 
-local EMPTY_BUFFER = buffer.create(0)
-local BASE_CAPABILITIES = SecurityCapabilities.new()
-local CAPABILITY_BITS = {
+local emptyBuffer = buffer.create(0)
+local baseCapabilities = SecurityCapabilities.new()
+local capabilityBits = {
 	Plugin = 0,
 	LocalUser = 1,
 	WritePlayer = 2,
@@ -381,7 +381,7 @@ local function capabilityHalves(raw)
 
 	local lo, hi = 0, 0
 	for _, flag in next, string.split(rawString, " | ") do
-		local b = CAPABILITY_BITS[flag]
+		local b = capabilityBits[flag]
 		if b then
 			if b < 32 then
 				lo = bit32.bor(lo, bit32.lshift(1, b))
@@ -777,7 +777,7 @@ Attribute_Encoders = {
 	--------------------------------------------------------------
 	--------------------------------------------------------------
 	["nil"] = function(raw)
-		return EMPTY_BUFFER, 0
+		return emptyBuffer, 0
 	end,
 	["string"] = function(raw)
 		local raw_len = #raw
@@ -1133,7 +1133,7 @@ Attribute_Encoders = {
 	["SecurityCapabilities"] = function(raw)
 		local b = buffer.create(8)
 
-		if raw == BASE_CAPABILITIES then
+		if raw == baseCapabilities then
 			return b, 8
 		end
 
@@ -1523,7 +1523,7 @@ do
 	Binary_Encoders[datatype] = Binary_Encoders[sameAs]
 end
 
-local ESCAPES_PATTERN = "[&<>\"'\0\1-\9\11-\12\14-\31\127-\255]" -- * The safe way is to escape all five characters in text. However, the three characters " ' and > needn't be escaped in text
+local escapesPattern = "[&<>\"'\0\1-\9\11-\12\14-\31\127-\255]" -- * The safe way is to escape all five characters in text. However, the three characters " ' and > needn't be escaped in text
 -- %z (\0 aka NULL) might not be needed as Roblox automatically converts it to space everywhere it seems like
 -- Characters from: https://create.roblox.com/docs/en-us/ui/rich-text#escape-forms
 -- * EscapesPattern should be ordered from most common to least common characters for sake of speed
@@ -1538,7 +1538,7 @@ local ESCAPES = {
 	["\0"] = "",
 }
 
-for rangeStart, rangeEnd in string.gmatch(ESCAPES_PATTERN, "(.)%-(.)") do
+for rangeStart, rangeEnd in string.gmatch(escapesPattern, "(.)%-(.)") do
 	for charCode = string.byte(rangeStart), string.byte(rangeEnd) do
 		ESCAPES[string.char(charCode)] = "&#" .. charCode .. ";"
 	end
@@ -1714,7 +1714,7 @@ XML_Encoders = {
 			or CustomPhysics
 	end,
 	ProtectedString = function(raw)
-		return string_find(raw, "]]>") and string.gsub(raw, ESCAPES_PATTERN, ESCAPES) or XML_Encoders._cdata(raw)
+		return string_find(raw, "]]>") and string.gsub(raw, escapesPattern, ESCAPES) or XML_Encoders._cdata(raw)
 	end,
 	Ray = function(raw)
 		local vector3 = XML_Encoders.Vector3
@@ -1738,7 +1738,7 @@ XML_Encoders = {
 		return sharedStrings[XML_Encoders.BinaryString(raw)]
 	end,
 	SecurityCapabilities = function(raw)
-		if raw == BASE_CAPABILITIES then
+		if raw == baseCapabilities then
 			return 0
 		end
 
@@ -1805,7 +1805,7 @@ XML_Encoders = {
 	int64 = nil, -- Int64 (long)
 	string = function(raw)
 		return (raw == nil or raw == "") and ""
-			or string_find(raw, "]]>") and string.gsub(raw, ESCAPES_PATTERN, ESCAPES)
+			or string_find(raw, "]]>") and string.gsub(raw, escapesPattern, ESCAPES)
 			or XML_Encoders._cdata(string.gsub(raw, "\0", ""))
 	end,
 
@@ -1855,16 +1855,16 @@ do
 	}, true)
 
 	-- Minimal valid CSGPHS v8 collision blob; preserves the CollisionFidelity label but not the real geometry.
-	local PHYSICAL_CONFIG_BASE =
+	local physicalConfigBase =
 		"\67\83\71\80\72\83\8\0\0\0\2\0\40\181\47\253\32\180\149\1\0\120\0\120\32\193\32\65\65\2\12\1\3\2\1\12\193\16\160\112\242\1\176\106\234\58\123\18\99\238\29\229\253\198\101\127\68\150\204\66\96\179\97\185\59\111\222\22\115\2\106"
 	local CF = Enum.CollisionFidelity
 
-	local PHYSICAL_CONFIG_BY_CF = {
+	local physicalConfigByCf = {
 		[CF.Box] = "\67\83\71\80\72\83\0\0\0\0\66\76\79\67\75", -- "CSGPHS\0\0\0\0BLOCK"
 	}
 
 	do
-		local base = PHYSICAL_CONFIG_BASE
+		local base = physicalConfigBase
 		local prefix = string.sub(base, 1, 10)
 		local suffix = string.sub(base, 12)
 
@@ -1876,7 +1876,7 @@ do
 		}
 
 		for cf, byte in next, byteMap do
-			PHYSICAL_CONFIG_BY_CF[cf] = prefix .. string.char(byte) .. suffix
+			physicalConfigByCf[cf] = prefix .. string.char(byte) .. suffix
 		end
 	end
 	local function AttributesSerialize(attrs, header_bytes)
@@ -2874,7 +2874,7 @@ do
 				end
 				]]
 
-				local TERRAIN_MATERIAL_COLORS =
+				local terrainMaterialColors =
 					{ --https://github.com/rojo-rbx/rbx-dom/blob/master/rbx_dom_lua/src/customProperties.lua#L5
 						Enum.Material.Grass,
 						Enum.Material.Slate,
@@ -2902,7 +2902,7 @@ do
 				local b = buffer.create(69)
 				local offset = 6 -- 6 reserved bytes
 
-				for _, material in next, TERRAIN_MATERIAL_COLORS do
+				for _, material in next, terrainMaterialColors do
 					local color = instance:GetMaterialColor(material)
 					buffer.writeu8(b, offset, (color.R * 255))
 					offset = offset + 1
@@ -2938,9 +2938,9 @@ do
 		TriangleMeshPart = {
 			FluidFidelityInternal = "FluidFidelity",
 			PhysicalConfigData = function(instance)
-				local blob = PHYSICAL_CONFIG_BY_CF[instance.CollisionFidelity]
+				local blob = physicalConfigByCf[instance.CollisionFidelity]
 				if blob == nil then
-					blob = PHYSICAL_CONFIG_BY_CF[CF.Default]
+					blob = physicalConfigByCf[CF.Default]
 				end
 				return blob
 			end,
@@ -3202,20 +3202,20 @@ do
 	end
 
 	FetchAPI = function()
-		local FILE_NAME = USSI_FOLDER .. "API_DUMP.json"
+		local fileName = ussiFolder .. "API_DUMP.json"
 
 		local API_Dump
 
 		-- ! exact version match is preferred, mismatched dump versions might result in saveinstance trying to save properties that your client doesn't have yet
-		local APIDUMP_FETCHERS = {
+		local apidumpFetchers = {
 			[1] = function()
-				local res = readfile(FILE_NAME)
+				local res = readfile(fileName)
 				if res and res ~= "" then
-					return service.HttpService:JSONDecode(res)[FULL_VERSION]
+					return service.HttpService:JSONDecode(res)[fullVersion]
 				end
 			end,
 			[2] = function() -- version-history.json -> exact_match -> zbeta -> LIVE -> sibling major matches
-				local client_version_str = tostring(CLIENT_VERSION)
+				local client_version_str = tostring(clientVersion)
 				local dump
 				local matching_versions, matched, is_matched, exact_match = {}, {}
 				local function process_line(line, noinsert)
@@ -3228,7 +3228,7 @@ do
 							if not noinsert then -- to avoid fetching duplicates
 								table.insert(matching_versions, version_hash) -- ? Retain the order (by latest)
 							end
-							if string.sub(FULL_VERSION, -#patch_commit) == patch_commit then
+							if string.sub(fullVersion, -#patch_commit) == patch_commit then
 								return version_hash -- exact match
 							end
 						end
@@ -3354,7 +3354,7 @@ do
 					Region3Int16 = "Region3int16",
 				}
 
-				for _, api_class in next, service.ReflectionService:GetClasses(REFLECTION_FILTER) do
+				for _, api_class in next, service.ReflectionService:GetClasses(reflectionFilter) do
 					local members, members_size = {}, 1
 					local className = api_class.Name
 
@@ -3382,7 +3382,7 @@ do
 						service.ReflectionService.GetPropertiesOfClass,
 						service.ReflectionService,
 						className,
-						REFLECTION_FILTER
+						reflectionFilter
 					) -- ? Might produce errors (ex. RolloutValidation) therefore pcall
 					if o then
 						for _, property in next, r do
@@ -3446,14 +3446,14 @@ do
 			end,
 		}
 
-		for i, fetcher in next, APIDUMP_FETCHERS do
+		for i, fetcher in next, apidumpFetchers do
 			local o, r = pcall(fetcher)
 			if o and r then
 				API_Dump = r
 				if i == 2 then -- relies on [2] being the same
 					if writefile then
 						local ok, err =
-							pcall(writefile, FILE_NAME, service.HttpService:JSONEncode({ [FULL_VERSION] = API_Dump }))
+							pcall(writefile, fileName, service.HttpService:JSONEncode({ [fullVersion] = API_Dump }))
 						if not ok then
 							warn("[DEBUG] DUMP writefile error", err)
 						end
@@ -3461,7 +3461,7 @@ do
 				end
 				break
 			elseif r ~= false and 2 < i then
-				warn("[DEBUG] Failed to get", FULL_VERSION, "version API Dump, trying fallbacks..")
+				warn("[DEBUG] Failed to get", fullVersion, "version API Dump, trying fallbacks..")
 				warn("[DEBUG] Method number:", i, "Reason:", r)
 			end
 		end
@@ -3545,7 +3545,7 @@ do
 										service.ReflectionService.GetPropertiesOfClass,
 										service.ReflectionService,
 										ClassName,
-										REFLECTION_FILTER
+										reflectionFilter
 									)
 									if o then
 										for _, property in next, properties do
@@ -3832,9 +3832,9 @@ end
 		BackupURL = "https://codeberg.org/phoriah/UniversalSynSaveInstance/raw/branch/main/",
 		USSI = "saveinstance",
 		Extension = ".luau",
-		USSI_FOLDER = "ussi_cache/",
+		ussiFolder = "ussi_cache/",
 	}
-	local Cache = Params.USSI_FOLDER .. Params.USSI .. Params.Extension
+	local Cache = Params.ussiFolder .. Params.USSI .. Params.Extension
 	local function fetch(url)
 		local ok, src = pcall(game.HttpGet, game, url .. Params.USSI .. Params.Extension, true)
 		return ok and src and src ~= "" and loadstring(src, Params.USSI), src
@@ -3845,7 +3845,7 @@ end
 	end
 	if fn then
 		task.spawn(function()
-			pcall(makefolder, Params.USSI_FOLDER)
+			pcall(makefolder, Params.ussiFolder)
 			pcall(writefile, Cache, src)
 		end)
 	else
@@ -4419,8 +4419,8 @@ local function synsaveinstance(...)
 		return string.sub(string.gsub(string.gsub(string.gsub(str, "[^%w _]", ""), " +", " "), " +$", ""), 1, 240)
 	end
 
-	local EXEC_STATE_FILE = USSI_FOLDER .. "EXEC_STATE.json"
-	local EXEC_STATE_KEY
+	local execStateFile = ussiFolder .. "EXEC_STATE.json"
+	local execStateKey
 	local ExecState = {}
 	local GHP = {} -- ghp datatype -> "ok"|"failed"|"crashed"
 	do
@@ -4431,13 +4431,13 @@ local function synsaveinstance(...)
 				execVersion = "0"
 			end
 		end
-		EXEC_STATE_KEY = sanitizeFileName(execName .. "_" .. execVersion .. "_" .. FULL_VERSION)
+		execStateKey = sanitizeFileName(execName .. "_" .. execVersion .. "_" .. fullVersion)
 		if readfile then
 			local ok, decoded = pcall(function()
-				return service.HttpService:JSONDecode(readfile(EXEC_STATE_FILE))
+				return service.HttpService:JSONDecode(readfile(execStateFile))
 			end)
-			if ok and decoded[EXEC_STATE_KEY] then
-				ExecState = decoded[EXEC_STATE_KEY]
+			if ok and decoded[execStateKey] then
+				ExecState = decoded[execStateKey]
 			end
 		end
 		GHP = ExecState["ghp"] or {}
@@ -4448,7 +4448,7 @@ local function synsaveinstance(...)
 		if not writefile then
 			return
 		end
-		pcall(writefile, EXEC_STATE_FILE, service.HttpService:JSONEncode({ [EXEC_STATE_KEY] = ExecState }))
+		pcall(writefile, execStateFile, service.HttpService:JSONEncode({ [execStateKey] = ExecState }))
 	end
 
 	local writerFallback -- ! nil | "writefile" | "xml" when a broken writer forced a switch
@@ -4456,12 +4456,12 @@ local function synsaveinstance(...)
 	-- * Byte-mangling writers (NUL truncation, newline translation, non-ASCII
 	-- * stripping) corrupt a binary save while still reporting success (#216).
 	if OPTIONS.Binary and readfile and not (OPTIONS.Callback or OPTIONS.CopyToClipboard) then
-		local PROBE_PATH = USSI_FOLDER .. "WRITE_PROBE"
+		local probePath = ussiFolder .. "WRITE_PROBE"
 		local probeChars = table.create(256)
 		for i = 0, 255 do
 			probeChars[i + 1] = string.char(i)
 		end
-		local PROBE_DATA = table.concat(probeChars)
+		local probeData = table.concat(probeChars)
 
 		local writers = ExecState["writers"] or {}
 		ExecState["writers"] = writers
@@ -4471,21 +4471,21 @@ local function synsaveinstance(...)
 				return writers[key]
 			end
 			probed = true
-			if not f or not pcall(writefile, PROBE_PATH, "") then
+			if not f or not pcall(writefile, probePath, "") then
 				return nil -- ! the probe couldn't run at all; a different format wouldn't help
 			end
 			-- ! a writer that errors counts as broken
 			local wrote = pcall(function()
 				for _ = 1, calls do
-					f(PROBE_PATH, PROBE_DATA)
+					f(probePath, probeData)
 					task.wait() -- ! the save path yields between appends; Xeno loses data after ~64 yielded appends
 				end
 			end)
-			local ok, contents = pcall(readfile, PROBE_PATH)
+			local ok, contents = pcall(readfile, probePath)
 			if not ok then
 				return nil -- ! a broken reader is indistinguishable from a broken writer here
 			end
-			writers[key] = wrote and contents == string.rep(PROBE_DATA, calls)
+			writers[key] = wrote and contents == string.rep(probeData, calls)
 			return writers[key]
 		end
 
@@ -4505,8 +4505,8 @@ local function synsaveinstance(...)
 
 		if probed then
 			saveExecState()
-			if not delfile or not pcall(delfile, PROBE_PATH) then
-				pcall(writefile, PROBE_PATH, "") -- ! no delfile: blank it so no stale copy lingers
+			if not delfile or not pcall(delfile, probePath) then
+				pcall(writefile, probePath, "") -- ! no delfile: blank it so no stale copy lingers
 			end
 		end
 	end
@@ -5117,7 +5117,7 @@ local function synsaveinstance(...)
 
 		local function getSerialized(name)
 			return pcall(function()
-				return service.ReflectionService:GetClass(name, REFLECTION_FILTER).Serialized -- ! Some execs (like Xeno) error on ReflectionService due to their ProxyService
+				return service.ReflectionService:GetClass(name, reflectionFilter).Serialized -- ! Some execs (like Xeno) error on ReflectionService due to their ProxyService
 			end)
 		end
 
@@ -6254,18 +6254,18 @@ local function synsaveinstance(...)
 			register_extra("Nil Instances", nil_instances)
 		end
 
-		local ELAPSED_PLACEHOLDER = "@@ELAPSED" .. string.gsub(service.HttpService:GenerateGUID(false), "-", "") .. "@@"
-		local ELAPSED_WIDTH = "%-" .. #ELAPSED_PLACEHOLDER .. "s"
+		local elapsedPlaceholder = "@@ELAPSED" .. string.gsub(service.HttpService:GenerateGUID(false), "-", "") .. "@@"
+		local elapsedWidth = "%-" .. #elapsedPlaceholder .. "s"
 
 		local function stampElapsed(chunks, seconds)
-			local repl = string.format(ELAPSED_WIDTH, string.format("%.6f seconds", seconds))
-			if #repl ~= #ELAPSED_PLACEHOLDER then
+			local repl = string.format(elapsedWidth, string.format("%.6f seconds", seconds))
+			if #repl ~= #elapsedPlaceholder then
 				return
 			end
 			for i, chunk in next, chunks do
-				local at = string.find(chunk, ELAPSED_PLACEHOLDER, 1, true)
+				local at = string.find(chunk, elapsedPlaceholder, 1, true)
 				if at then
-					chunks[i] = string.sub(chunk, 1, at - 1) .. repl .. string.sub(chunk, at + #ELAPSED_PLACEHOLDER)
+					chunks[i] = string.sub(chunk, 1, at - 1) .. repl .. string.sub(chunk, at + #elapsedPlaceholder)
 					return
 				end
 			end
@@ -6333,7 +6333,7 @@ local function synsaveinstance(...)
 
 			local metaFooter = table.concat({
 				"\n\n\t\tElapsed time: ",
-				ELAPSED_PLACEHOLDER,
+				elapsedPlaceholder,
 				"\n\t\tDate (UTC): ",
 				DateTime.now():FormatUniversalTime("LL LTS", "en-gb"),
 				" PlaceId: ",
@@ -6341,7 +6341,7 @@ local function synsaveinstance(...)
 				" PlaceVersion: ",
 				tostring(game.PlaceVersion),
 				" Client Version: ",
-				FULL_VERSION,
+				fullVersion,
 				" Platform: ",
 				platformName,
 				" Executor: ",
@@ -6533,7 +6533,7 @@ local function synsaveinstance(...)
 			-- Batch chunks into ~4MB appends: sizes come from #chunk, so nothing
 			-- is joined until a batch actually flushes. A whole-file concat would
 			-- overflow on large places.
-			local SEGMENT_SIZE = 4145728
+			local segmentSize = 4145728
 			local batch, batchSize, written = {}, 0, 0
 
 			local function flush()
@@ -6557,19 +6557,19 @@ local function synsaveinstance(...)
 			writefile(placename, "")
 
 			for _, chunk in next, chunks do
-				if #chunk >= SEGMENT_SIZE then
+				if #chunk >= segmentSize then
 					flush()
 					local offset = 1
 					while offset <= #chunk do
-						appendfile(placename, string.sub(chunk, offset, offset + SEGMENT_SIZE - 1))
-						offset = offset + SEGMENT_SIZE
+						appendfile(placename, string.sub(chunk, offset, offset + segmentSize - 1))
+						offset = offset + segmentSize
 						task.wait()
 					end
 					written = written + #chunk
 				else
 					batch[#batch + 1] = chunk
 					batchSize = batchSize + #chunk
-					if batchSize >= SEGMENT_SIZE then
+					if batchSize >= segmentSize then
 						flush()
 					end
 				end
@@ -6649,7 +6649,7 @@ local function synsaveinstance(...)
 		do
 			local islclosure = islclosure
 			local isexecutorclosure = isexecutorclosure or checkclosure or isourclosure
-			local hookfunction = EXECUTOR_NAME ~= "Volt" and hookfunction
+			local hookfunction = executorId ~= "Volt" and hookfunction
 
 			local done = {}
 			local function filterNkill(f)
@@ -6892,7 +6892,7 @@ local function synsaveinstance(...)
 			if gethiddenproperty then
 				local ard = Instance.new("AnimationRigData")
 
-				local GHP_SELF_CHECKS = {
+				local ghpSelfChecks = {
 					{
 						key = "boolean",
 						fatal = true,
@@ -6973,7 +6973,7 @@ local function synsaveinstance(...)
 				}
 
 				local statusShown
-				for _, check in next, GHP_SELF_CHECKS do
+				for _, check in next, ghpSelfChecks do
 					local __DARKLUA_CONTINUE_174 = false
 					repeat
 						local key = check.key
@@ -7061,7 +7061,7 @@ local function synsaveinstance(...)
 					if table.isfrozen(bit32) then
 						b32 = table.freeze(b32)
 					end
-					GLOBAL_ENV.bit32 = b32
+					globalEnv.bit32 = b32
 				end
 			end
 
@@ -7131,15 +7131,15 @@ local function synsaveinstance(...)
 					return buffer.tostring(EncodingService:Base64Decode(buffer.fromstring(raw)))
 				end
 
-				local ZSTD_ALGO_ENUM = Enum.CompressionAlgorithm.Zstd
+				local zstdAlgoEnum = Enum.CompressionAlgorithm.Zstd
 				es_zstdcompress = function(raw, level)
 					return buffer.tostring(
-						EncodingService:CompressBuffer(buffer.fromstring(raw), ZSTD_ALGO_ENUM, level)
+						EncodingService:CompressBuffer(buffer.fromstring(raw), zstdAlgoEnum, level)
 					)
 				end
 			end
 
-			local BASE64_TEST = string.rep("\1\0\0\0\1\2\3\4\5\6\7", 50)
+			local base64Test = string.rep("\1\0\0\0\1\2\3\4\5\6\7", 50)
 
 			local function b64EncWorks(f)
 				return f("\1\0\0\0\1") == "AQAAAAE="
@@ -7150,7 +7150,7 @@ local function synsaveinstance(...)
 				{ base64encode, rbxcrypt_encode, es_encode },
 				b64EncWorks,
 				50,
-				BASE64_TEST
+				base64Test
 			)
 
 			if not base64encode then
@@ -7167,7 +7167,7 @@ local function synsaveinstance(...)
 				{ base64decode, rbxcrypt_decode, es_decode },
 				b64DecWorks,
 				50,
-				base64encode(BASE64_TEST)
+				base64encode(base64Test)
 			)
 
 			local HttpService = service.HttpService
@@ -7198,7 +7198,7 @@ local function synsaveinstance(...)
 				return base64decode(b64)
 			end
 
-			local COMPRESS_TEST
+			local compressTest
 			do
 				local n = 4000
 				local planes = table.create(4)
@@ -7209,11 +7209,11 @@ local function synsaveinstance(...)
 					end
 					planes[p] = string.char(table.unpack(bytes, 1, math.min(n, 7997)))
 				end
-				COMPRESS_TEST = table.concat(planes)
+				compressTest = table.concat(planes)
 			end
 
 			local function zstdWorks(f)
-				local out = f(COMPRESS_TEST)
+				local out = f(compressTest)
 				return type(out) == "string" and #out > 4 and string.sub(out, 1, 4) == "\40\181\47\253"
 			end
 
@@ -7222,7 +7222,7 @@ local function synsaveinstance(...)
 				{ zstdcompress, http_zstdcompress, es_zstdcompress },
 				zstdWorks,
 				10,
-				COMPRESS_TEST
+				compressTest
 			)
 
 			-- Credits @RiskoZS
@@ -7235,16 +7235,16 @@ local function synsaveinstance(...)
 				llz4_compress = llz4.compress
 			end)
 
-			local LZ4_PROBE = "\1\2\3\4\5\6\7\8"
+			local lz4Probe = "\1\2\3\4\5\6\7\8"
 
 			local function lz4Works(f)
-				local out = f(LZ4_PROBE)
+				local out = f(lz4Probe)
 				return type(out) == "string"
-					and #out == #LZ4_PROBE + 1
-					and string.byte(out, 1) == #LZ4_PROBE * 16
-					and string.sub(out, 2) == LZ4_PROBE
+					and #out == #lz4Probe + 1
+					and string.byte(out, 1) == #lz4Probe * 16
+					and string.sub(out, 2) == lz4Probe
 			end
-			lz4compress = pickFastestBy("lz4compress", { lz4compress, llz4_compress }, lz4Works, 10, COMPRESS_TEST)
+			lz4compress = pickFastestBy("lz4compress", { lz4compress, llz4_compress }, lz4Works, 10, compressTest)
 		end
 
 		do
