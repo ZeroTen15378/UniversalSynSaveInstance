@@ -99,3 +99,4 @@ Iris:Connect(function()
 end)
 
 getgenv().Iris = Iris
+getgenv().USSI = synsaveinstance
