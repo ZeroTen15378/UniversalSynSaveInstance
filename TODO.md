@@ -1,7 +1,7 @@
 # TO-DOs
 
 - [x] Look into adding support for Binary Format Output (rbxl/rbxm)
-- [ ] Add table.clone instead {} in some cases if possible
+- [x] Add table.clone instead {} in some cases if possible
 - [x] Support for Model files:
   - [x] rbxmx (xml)
   - [x] rbxm (binary)
@@ -11,7 +11,7 @@
   - [x] ~~Interpolated strings instead of concat~~ Slower
   - [ ] Type-checking (😩🙀)
   - [ ] ~~`if-then-else` expressions~~ No reason to
-  - [ ] Floor division
+  - [x] Floor division
 
 - [x] Speed things up as much as possible
   - Requires benchmarks
