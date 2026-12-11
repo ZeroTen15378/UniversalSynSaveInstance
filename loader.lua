@@ -47,6 +47,7 @@ local binary = Iris.State(true)
 local decompile = Iris.State(true)
 local isolatePlayers = Iris.State(false)
 local savePlayerCharacters = Iris.State(false)
+local resume = Iris.State(false)
 local status = Iris.State("Ready.")
 local running = Iris.State(false)
 
@@ -57,6 +58,7 @@ local function collectOptions()
 		Decompile = decompile:get(),
 		IsolatePlayers = isolatePlayers:get(),
 		SavePlayerCharacters = savePlayerCharacters:get(),
+		Resume = resume:get(),
 		ShowStatus = true,
 	}
 
@@ -82,6 +84,7 @@ Iris:Connect(function()
 		Iris.Checkbox({ "Decompile scripts" }, { isChecked = decompile })
 		Iris.Checkbox({ "Isolate players into a Players folder" }, { isChecked = isolatePlayers })
 		Iris.Checkbox({ "Save player characters" }, { isChecked = savePlayerCharacters })
+		Iris.Checkbox({ "Skip objects that crashed an earlier save" }, { isChecked = resume })
 
 		Iris.Text({ status:get() })
 

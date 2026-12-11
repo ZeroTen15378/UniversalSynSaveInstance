@@ -41,6 +41,18 @@ if not USSI then
 	GLOBAL_ENV.USSI = USSI
 end
 
+-- * Instances that aborted an earlier save, so `Resume` can skip them next time.
+-- * Weak keys: those instances are the game's, and a different place starts empty.
+local function crashedSet()
+	local set = USSI.Crashed
+	if type(set) ~= "table" or USSI.CrashedPlaceId ~= game.PlaceId then
+		set = setmetatable({}, { __mode = "k" })
+		USSI.Crashed = set
+		USSI.CrashedPlaceId = game.PlaceId
+	end
+	return set
+end
+
 local service = setmetatable({}, {
 	__index = function(self, serviceName)
 		local o, s = pcall(Instance.new, serviceName)
@@ -3739,6 +3751,7 @@ end
 --- @field TreatUnionsAsParts boolean -- Change all [PartOperation]s (unions and intersections) into [Part]s. **RISKY:** you lose the merged shape, but executors that cannot read unions will still show visible parts. ___Default:___ false
 --- @field ShutdownWhenDone boolean -- Close the game after a successful save. ___Default:___ false
 --- @field __DEBUG_MODE boolean | ((...any) -> ()) -- Print debug warnings for unusual cases. If you pass a function, the script uses it instead of `warn`. ___Default:___ false
+--- @field Resume boolean -- Skip the objects that aborted an earlier save in this place instead of failing again. When a save errors, the object being saved is remembered (in `USSI.Crashed`) and the next save with this option on drops it and its children. ___Default:___ false
 
 --- @interface OptionsAliases
 --- @within UniversalSynSaveInstance
@@ -3977,6 +3990,7 @@ local function synsaveinstance(...)
 		SharedBinaryStrings = false,
 		TreatUnionsAsParts = false,
 		AlternativeWritefile = true,
+		Resume = false,
 
 		OptionsAliases = { -- You can't really modify these as a user (because they're read before user's Options are loaded)
 			AnonymousMode = "Anonymous",
@@ -4379,6 +4393,10 @@ local function synsaveinstance(...)
 	local TreatUnionsAsParts = OPTIONS.TreatUnionsAsParts
 
 	local SharedBinaryStrings = OPTIONS.SharedBinaryStrings
+
+	local Resume = OPTIONS.Resume
+	local Crashed = Resume and crashedSet() or nil
+	local SkippedByResume = 0
 
 	local ToSaveList, ldecompile, placename, elapse_t, SaveNotCreatableWillBeEnabled, RecoveredScripts, FlattenedInfo
 
@@ -5397,6 +5415,13 @@ local function synsaveinstance(...)
 				return -- already collected via another root
 			end
 
+			if Crashed and Crashed[instance] then
+				SkippedByResume = SkippedByResume + 1
+				return -- aborted a previous save; drop it and its children
+			end
+
+			USSI.ResumeCurrent = instance
+
 			yieldIfDue()
 
 			local override = InstancesOverrides[instance]
@@ -5958,6 +5983,8 @@ local function synsaveinstance(...)
 						break -- filtered out by collect
 					end
 
+					USSI.ResumeCurrent = instance
+
 					savebuffer[savebuffer_size] = ReturnItem(entry.tag, instance)
 					savebuffer_size = savebuffer_size + 1
 
@@ -6426,6 +6453,7 @@ local function synsaveinstance(...)
 		end
 
 		local ctx = collect(allRoots)
+		USSI.ResumeCurrent = nil -- nothing risky runs until an emitter picks the next instance
 
 		-- collect filtered and deduped; recover each extra's surviving roots.
 		for _, extra in next, pendingExtras do
@@ -6489,6 +6517,7 @@ local function synsaveinstance(...)
 		ctx.mainRoots = mainRoots
 
 		local chunks = OPTIONS.Binary and emitBinary(ctx) or emitXML(ctx)
+		USSI.ResumeCurrent = nil -- the data is built; a write error is not an instance's fault
 
 		attributeRefOfHandle = nil
 
@@ -7237,6 +7266,12 @@ local function synsaveinstance(...)
 	elapse_t = os.clock()
 
 	local ok, err = xpcall(save_game, function(err)
+		local current = USSI.ResumeCurrent
+		USSI.ResumeCurrent = nil
+		if current then
+			-- ? Remember the object, so `Resume` can skip it on the next save
+			crashedSet()[current] = true
+		end
 		return debug.traceback(err)
 	end)
 
@@ -7271,6 +7306,9 @@ local function synsaveinstance(...)
 	if not ok then
 		warn("Error found while saving:")
 		warn(err)
+	end
+	if SkippedByResume > 0 then
+		warn(("Resume: skipped %d object(s) that crashed an earlier save"):format(SkippedByResume))
 	end
 	if StatusText then
 		task.spawn(function()
