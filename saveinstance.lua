@@ -35,10 +35,10 @@ local globalEnv = getgenv and getgenv() or _G or shared
 
 -- * Single shared-env entry point: caches expensive per-session state (place name, decompile cache, ...)
 -- * so a full script reload doesn't have to rebuild it.
-local USSI = globalEnv.USSI
+local USSI = globalEnv.USSIState
 if not USSI then
 	USSI = {}
-	globalEnv.USSI = USSI
+	globalEnv.USSIState = USSI
 end
 
 -- * Instances that aborted an earlier save, so `Resume` can skip them next time.

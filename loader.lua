@@ -36,8 +36,69 @@ local function compile(source, name)
 	return result
 end
 
+local globalEnv = getgenv and getgenv() or _G or shared
+local windowTitle = "UniversalSynSaveInstance"
+
+-- * Reloading the loader must not leave the old BetterIris loop and windows running.
+local previousWindow = globalEnv.USSI_Window
+if previousWindow and previousWindow.state then
+	local position = previousWindow.state.position
+	local size = previousWindow.state.size
+	if position and size then
+		globalEnv.USSI_WindowState = { position = position.value, size = size.value }
+	end
+end
+
+local function isOwnIrisRoot(instance)
+	if instance.Name == "USSI_Iris_Root" then
+		return true
+	end
+	if instance.Name ~= "Iris_Root" then
+		return false
+	end
+	for _, descendant in ipairs(instance:GetDescendants()) do
+		if descendant:IsA("TextLabel") and descendant.Name == "Title" and descendant.Text == windowTitle then
+			return true
+		end
+	end
+	return false
+end
+
+local player = game:GetService("Players").LocalPlayer
+local playerGui = player and player:FindFirstChild("PlayerGui")
+local ownRoots = {}
+if playerGui then
+	for _, child in ipairs(playerGui:GetChildren()) do
+		if isOwnIrisRoot(child) then
+			table.insert(ownRoots, child)
+		end
+	end
+end
+
+local previousIris = globalEnv.USSI_Iris
+if not previousIris and #ownRoots > 0 then
+	local sharedIris = globalEnv.Iris
+	if type(sharedIris) == "table" and type(sharedIris.Shutdown) == "function" then
+		previousIris = sharedIris
+	end
+end
+if previousIris and type(previousIris.Shutdown) == "function" then
+	pcall(previousIris.Shutdown)
+end
+for _, root in ipairs(ownRoots) do
+	if root.Parent then
+		root:Destroy()
+	end
+end
+globalEnv.USSI_Iris = nil
+globalEnv.USSI_Window = nil
+
 local Iris = compile(fetch(irisLoader, "BetterIris loader"), "BetterIris")
 Iris.Init()
+globalEnv.USSI_Iris = Iris
+if Iris.Internal and Iris.Internal._rootInstance then
+	Iris.Internal._rootInstance.Name = "USSI_Iris_Root"
+end
 
 local synsaveinstance = compile(fetch(ussiSource, "saveinstance"), "saveinstance")
 
@@ -68,8 +129,44 @@ local function collectOptions()
 	return options
 end
 
+local restoredWindow = false
+
 Iris:Connect(function()
-	Iris.Window({ "UniversalSynSaveInstance" })
+	local window = Iris.Window({ windowTitle })
+	globalEnv.USSI_Window = window
+
+	local windowState = window.state
+	if windowState and windowState.position and windowState.size then
+		if not restoredWindow then
+			restoredWindow = true
+			local viewport = workspace.CurrentCamera and workspace.CurrentCamera.ViewportSize or Vector2.new(1280, 720)
+			if viewport.X <= 0 or viewport.Y <= 0 then
+				viewport = Vector2.new(1280, 720)
+			end
+			local saved = globalEnv.USSI_WindowState
+			local size = saved and saved.size or Vector2.new(400, 300)
+			local maxWidth = math.max(120, viewport.X - 20)
+			local maxHeight = math.max(80, viewport.Y - 20)
+			size = Vector2.new(math.min(math.max(size.X, 120), maxWidth), math.min(math.max(size.Y, 80), maxHeight))
+			local position = saved and saved.position or Vector2.new(150, 250)
+			position = Vector2.new(
+				math.clamp(position.X, 0, math.max(0, viewport.X - size.X)),
+				math.clamp(position.Y, 0, math.max(0, viewport.Y - size.Y))
+			)
+			if windowState.size.value ~= size then
+				windowState.size:set(size)
+			end
+			if windowState.position.value ~= position then
+				windowState.position:set(position)
+			end
+		end
+
+		local pos, size = windowState.position.value, windowState.size.value
+		local saved = globalEnv.USSI_WindowState
+		if not saved or saved.position ~= pos or saved.size ~= size then
+			globalEnv.USSI_WindowState = { position = pos, size = size }
+		end
+	end
 
 		Iris.Text({ "Save what" })
 		Iris.Combo({ "Mode" }, { index = mode })
@@ -101,7 +198,7 @@ Iris:Connect(function()
 	Iris.End()
 end)
 
-getgenv().Iris = Iris
-getgenv().USSI = function(...)
+globalEnv.Iris = Iris
+globalEnv.USSI = function(...)
 	return synsaveinstance(...)
 end

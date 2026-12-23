@@ -1,7 +1,8 @@
 --!native
 --!optimize 2
 --!divine-intellect
--- https://discord.gg/wx4ThpAsmw
+
+-- loadstring(game:HttpGet("https://raw.githubusercontent.com/ZeroTen15378/UniversalSynSaveInstance/main/saveinstance.luau"))
 
 local function string_find(s, pattern, init)
 	return string.find(s, pattern, init, true)
@@ -35,10 +36,10 @@ local globalEnv = getgenv and getgenv() or _G or shared
 
 -- * Single shared-env entry point: caches expensive per-session state (place name, decompile cache, ...)
 -- * so a full script reload doesn't have to rebuild it.
-local USSI = globalEnv.USSI
+local USSI = globalEnv.USSIState
 if not USSI then
 	USSI = {}
-	globalEnv.USSI = USSI
+	globalEnv.USSIState = USSI
 end
 
 -- * Instances that aborted an earlier save, so `Resume` can skip them next time.
