@@ -74,8 +74,10 @@ local service = setmetatable({}, {
 local readfile = readfile
 local writefile = writefile
 
-local ussiFolder = "ussi_cache/"
+local outputFolder = "UniversalSynSaveInstance/"
+local ussiFolder = outputFolder .. "ussi_cache/"
 
+pcall(makefolder, outputFolder)
 pcall(makefolder, ussiFolder)
 
 local noop = function() end
@@ -3720,7 +3722,7 @@ end
 --- @field Binary boolean -- Save a binary file (`.rbxl`/`.rbxm`) instead of an XML file (`.rbxlx`/`.rbxmx`). Binary files are smaller and load faster. If the executor cannot write binary data correctly, the script uses XML. Set the old option `XML = true` to force XML. ___Default:___ true
 --- @field CompressionMode string | boolean -- How to compress (make smaller) the binary file: `"zstd"`, `"lz4"`, or `false` for no compression. `true` means `"zstd"`. The old option `DisableCompression = true` means `false`. ___Default:___ `"zstd"`
 --- @field CompressionLevel number -- Compression level for zstd, from -7 to 22. A higher level makes a smaller file but takes longer. This is ignored for lz4 and when compression is off. ___Default:___ 9
---- @field FilePath string | false -- File name to save to. You can include a folder. If the name has no extension, the script adds one based on `Binary` and `IsModel`. If you set this, the script overwrites an existing file and ignores `AvoidFileOverwrite`. ___Default:___ false
+--- @field FilePath string | false -- File name to save to. You can include a folder. If the name has no extension, the script adds one based on `Binary` and `IsModel`. If you set this, the script overwrites an existing file and ignores `AvoidFileOverwrite`. If you leave it unset, every file goes to the `UniversalSynSaveInstance/` folder. ___Default:___ false
 --- @field SafeMode boolean -- Disconnect the LocalPlayer from the game when saving starts. This turns on `KillAllScripts` and `BoostFPS` unless you set them yourself. **HIGHLY RECOMMENDED.** ___Default:___ false
 --- @field KillAllScripts boolean -- Close or disable other running scripts before saving. `SafeMode` turns this on. Some games stop responding to input after this. That is normal. **HIGHLY RECOMMENDED.** ___Default:___ false
 --- @field BoostFPS boolean -- Turn off 3D rendering while saving, then turn it back on. `SafeMode` turns this on. ___Default:___ false
@@ -4622,9 +4624,9 @@ local function synsaveinstance(...)
 
 			local PlaceName = cachedPlaceName and (game.PlaceId .. " " .. cachedPlaceName) or game.PlaceId
 			if IsModel then
-				placename = sanitizeFileName("model " .. PlaceName .. " " .. (Object or tmp[1] or game):GetFullName())
+				placename = outputFolder .. sanitizeFileName("model " .. PlaceName .. " " .. (Object or tmp[1] or game):GetFullName())
 			else
-				placename = sanitizeFileName("place " .. PlaceName)
+				placename = outputFolder .. sanitizeFileName("place " .. PlaceName)
 			end
 		end
 
